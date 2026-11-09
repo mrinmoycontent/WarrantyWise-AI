@@ -33,6 +33,7 @@ import {
   computeProductStatus,
   isDuplicateProduct,
   isDemoModeActive,
+  getUserProfile,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
@@ -130,7 +131,9 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   };
 
   const runExtraction = async (base64Content?: string, name?: string) => {
-    if (!user.consentAiProcessing) {
+    const latestProfile = getUserProfile();
+    const hasConsent = Boolean(user.consentAiProcessing || latestProfile.consentAiProcessing);
+    if (!hasConsent) {
       setError("AI processing is disabled. Enable it in Settings & Privacy before scanning a document.");
       return;
     }

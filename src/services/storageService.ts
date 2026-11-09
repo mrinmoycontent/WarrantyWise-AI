@@ -41,6 +41,7 @@ import { onAuthStateChanged } from "firebase/auth";
 
 const STORAGE_KEYS = {
   USER: "warrantywise_user_v2",
+  USER_PREFIX: "warrantywise_user_v2_",
   DEMO_MODE: "warrantywise_demo_mode_v2",
   PRODUCTS_PREFIX: "warrantywise_products_v2_",
   WARRANTIES_PREFIX: "warrantywise_warranties_v2_",
@@ -114,58 +115,105 @@ export function getUserProfile(): UserProfile {
     };
   }
 
-  // If Firebase user is authenticated, reflect their verified credentials
-  if (auth.currentUser) {
-    return {
-      id: auth.currentUser.uid,
-      displayName: auth.currentUser.displayName || "Verified User",
-      email: auth.currentUser.email || "",
-      createdAt: auth.currentUser.metadata.creationTime || new Date().toISOString(),
-      consentAiProcessing: false,
-      emailNotifications: false,
-      expiryAlertThresholdDays: 30,
-    };
-  }
+  const currentUid = auth.currentUser?.uid;
+  const userKey = currentUid ? `${STORAGE_KEYS.USER_PREFIX}${currentUid}` : STORAGE_KEYS.USER;
 
+  let cached: Partial<UserProfile> = {};
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.USER);
-    if (raw) return JSON.parse(raw);
+    const raw = (currentUid && localStorage.getItem(userKey)) || localStorage.getItem(STORAGE_KEYS.USER);
+    if (raw) {
+      cached = JSON.parse(raw);
+    }
   } catch (e) {
     console.warn("Storage read error, using fallback user:", e);
   }
 
-  // Real user default
+  // If Firebase user is authenticated, reflect their verified credentials merged with saved preferences
+  if (auth.currentUser && currentUid) {
+    return {
+      id: currentUid,
+      displayName: auth.currentUser.displayName || cached.displayName || "Verified User",
+      email: auth.currentUser.email || cached.email || "",
+      createdAt: auth.currentUser.metadata.creationTime || cached.createdAt || new Date().toISOString(),
+      consentAiProcessing: typeof cached.consentAiProcessing === "boolean" ? cached.consentAiProcessing : false,
+      emailNotifications: typeof cached.emailNotifications === "boolean" ? cached.emailNotifications : false,
+      expiryAlertThresholdDays: typeof cached.expiryAlertThresholdDays === "number" ? cached.expiryAlertThresholdDays : 30,
+    };
+  }
+
+  // Real user default / guest
   const defaultUser: UserProfile = {
-    id: "usr_guest",
-    displayName: "Guest Consumer",
-    email: "",
-    createdAt: new Date().toISOString(),
-    consentAiProcessing: false,
-    emailNotifications: false,
-    expiryAlertThresholdDays: 30,
+    id: cached.id || "usr_guest",
+    displayName: cached.displayName || "Guest Consumer",
+    email: cached.email || "",
+    createdAt: cached.createdAt || new Date().toISOString(),
+    consentAiProcessing: typeof cached.consentAiProcessing === "boolean" ? cached.consentAiProcessing : false,
+    emailNotifications: typeof cached.emailNotifications === "boolean" ? cached.emailNotifications : false,
+    expiryAlertThresholdDays: typeof cached.expiryAlertThresholdDays === "number" ? cached.expiryAlertThresholdDays : 30,
   };
-  localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(defaultUser));
   return defaultUser;
 }
 
 export function saveUserProfile(user: UserProfile): void {
   if (isDemoModeActive()) return;
+
+  const currentUid = auth.currentUser?.uid;
+  const targetId = currentUid || user.id;
+  const userKey = `${STORAGE_KEYS.USER_PREFIX}${targetId}`;
+
   localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
+  localStorage.setItem(userKey, JSON.stringify(user));
 
   // Sync to Firestore if authenticated
   if (auth.currentUser && auth.currentUser.uid === user.id) {
     const path = `users/${user.id}`;
-    setDoc(doc(db, "users", user.id), {
+    const payload = {
       id: user.id,
-      displayName: user.displayName,
-      email: user.email,
-      createdAt: user.createdAt,
-      consentAiProcessing: user.consentAiProcessing,
-      emailNotifications: user.emailNotifications,
-      expiryAlertThresholdDays: user.expiryAlertThresholdDays,
-    }).catch((err) => {
+      displayName: (user.displayName || auth.currentUser.displayName || "").slice(0, 100),
+      email: (user.email || auth.currentUser.email || "").slice(0, 150),
+      createdAt: user.createdAt || new Date().toISOString(),
+      consentAiProcessing: Boolean(user.consentAiProcessing),
+      emailNotifications: Boolean(user.emailNotifications),
+      expiryAlertThresholdDays: Number(user.expiryAlertThresholdDays) || 30,
+    };
+    setDoc(doc(db, "users", user.id), payload, { merge: true }).catch((err) => {
       handleFirestoreError(err, OperationType.WRITE, path);
     });
+  }
+
+  notifyListeners();
+}
+
+export async function saveUserProfileAsync(user: UserProfile): Promise<void> {
+  if (isDemoModeActive()) {
+    throw new Error("Cannot save account preferences while Demo Mode is active. Please exit Demo Mode to change personal settings.");
+  }
+
+  const currentUid = auth.currentUser?.uid;
+  const targetId = currentUid || user.id;
+  const userKey = `${STORAGE_KEYS.USER_PREFIX}${targetId}`;
+
+  // Persist locally first
+  localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
+  localStorage.setItem(userKey, JSON.stringify(user));
+
+  // Sync to Firestore if authenticated
+  if (auth.currentUser && auth.currentUser.uid === user.id) {
+    const path = `users/${user.id}`;
+    const payload = {
+      id: user.id,
+      displayName: (user.displayName || auth.currentUser.displayName || "").slice(0, 100),
+      email: (user.email || auth.currentUser.email || "").slice(0, 150),
+      createdAt: user.createdAt || new Date().toISOString(),
+      consentAiProcessing: Boolean(user.consentAiProcessing),
+      emailNotifications: Boolean(user.emailNotifications),
+      expiryAlertThresholdDays: Number(user.expiryAlertThresholdDays) || 30,
+    };
+    try {
+      await setDoc(doc(db, "users", user.id), payload, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
   }
 
   notifyListeners();

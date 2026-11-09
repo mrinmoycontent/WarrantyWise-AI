@@ -5,8 +5,9 @@
 
 import React, { useState } from "react";
 import { X, ShieldCheck, User, Mail, CheckCircle2, LogIn, LogOut } from "lucide-react";
-import { signInWithGoogle, signOutUser, auth } from "../services/firebase.ts";
-import { saveUserProfile } from "../services/storageService.ts";
+import { auth } from "../services/firebase.ts";
+import { saveUserProfile, getUserProfile } from "../services/storageService.ts";
+import { useAuth } from "../context/AuthContext.tsx";
 import type { UserProfile } from "../types/warranty.ts";
 
 interface AuthModalProps {
@@ -22,6 +23,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   currentUser,
   onUserUpdated,
 }) => {
+  const { signInWithGoogle, signOut, user: authUser } = useAuth();
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [email, setEmail] = useState(currentUser.email);
   const [loading, setLoading] = useState(false);
@@ -33,17 +35,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const fbUser = await signInWithGoogle();
-      const updated: UserProfile = {
-        id: fbUser.uid,
-        displayName: fbUser.displayName || "Google User",
-        email: fbUser.email || "user@warrantywise.app",
-        createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
-        consentAiProcessing: currentUser.consentAiProcessing,
-        emailNotifications: currentUser.emailNotifications,
-        expiryAlertThresholdDays: 45,
-      };
-      saveUserProfile(updated);
+      await signInWithGoogle();
+      const updated = getUserProfile();
       onUserUpdated(updated);
       onClose();
     } catch (err: unknown) {
@@ -57,17 +50,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleSignOut = async () => {
     setLoading(true);
     try {
-      await signOutUser();
-      const guest: UserProfile = {
-        id: "usr_guest",
-        displayName: "Guest Consumer",
-        email: "guest@warrantywise.local",
-        createdAt: new Date().toISOString(),
-        consentAiProcessing: false,
-        emailNotifications: false,
-        expiryAlertThresholdDays: 45,
-      };
-      saveUserProfile(guest);
+      await signOut();
+      const guest = getUserProfile();
       onUserUpdated(guest);
       onClose();
     } catch (err) {

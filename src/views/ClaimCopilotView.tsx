@@ -23,7 +23,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { runClaimCopilotApi, chatCopilotApi } from "../services/apiClient.ts";
-import { saveClaim } from "../services/storageService.ts";
+import { saveClaim, getUserProfile } from "../services/storageService.ts";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
@@ -115,7 +115,9 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   };
 
   const handleRunCopilot = async () => {
-    if (!user.consentAiProcessing) {
+    const latestProfile = getUserProfile();
+    const hasConsent = Boolean(user.consentAiProcessing || latestProfile.consentAiProcessing);
+    if (!hasConsent) {
       setError("AI processing is disabled. Enable it in Settings & Privacy before using Claim Copilot.");
       return;
     }
@@ -176,7 +178,9 @@ Review the evidence and identified information gaps below. Warranty decisions re
   };
 
   const handleSendChatMessage = async () => {
-    if (!user.consentAiProcessing) {
+    const latestProfile = getUserProfile();
+    const hasConsent = Boolean(user.consentAiProcessing || latestProfile.consentAiProcessing);
+    if (!hasConsent) {
       setError("AI processing is disabled. Enable it in Settings & Privacy before using Claim Copilot.");
       return;
     }

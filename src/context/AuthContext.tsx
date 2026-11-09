@@ -16,6 +16,7 @@ import { auth, googleProvider } from "../services/firebase.ts";
 import {
   getUserProfile,
   saveUserProfile,
+  saveUserProfileAsync,
 } from "../services/storageService.ts";
 import type { UserProfile } from "../types/warranty.ts";
 
@@ -28,7 +29,7 @@ interface AuthContextType {
   error: string | null;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
-  updateProfile: (updated: Partial<UserProfile>) => void;
+  updateProfile: (updated: Partial<UserProfile>) => Promise<void>;
   clearError: () => void;
 }
 
@@ -48,30 +49,48 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setLoading(true);
         setFirebaseUser(fbUser);
         if (fbUser) {
-          const defaults: UserProfile = {
+          // Read local user-scoped cache immediately to ensure persisted preferences are retained
+          const cached = getUserProfile();
+          const initialUser: UserProfile = {
             id: fbUser.uid,
-            displayName: fbUser.displayName || "Google Account User",
-            email: fbUser.email || "",
-            createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
-            consentAiProcessing: false,
-            emailNotifications: false,
-            expiryAlertThresholdDays: 30,
+            displayName: fbUser.displayName || cached.displayName || "Google Account User",
+            email: fbUser.email || cached.email || "",
+            createdAt: fbUser.metadata.creationTime || cached.createdAt || new Date().toISOString(),
+            consentAiProcessing: Boolean(cached.consentAiProcessing),
+            emailNotifications: Boolean(cached.emailNotifications),
+            expiryAlertThresholdDays: Number(cached.expiryAlertThresholdDays) || 30,
           };
+          setUser(initialUser);
+
           try {
             const profileSnapshot = await getDoc(doc(db, "users", fbUser.uid));
-            const saved = profileSnapshot.exists() ? profileSnapshot.data() : {};
-            const profile: UserProfile = {
-              ...defaults,
-              ...saved,
-              id: fbUser.uid,
-              displayName: fbUser.displayName || saved.displayName || defaults.displayName,
-              email: fbUser.email || saved.email || "",
-            };
-            setUser(profile);
-            saveUserProfile(profile);
+            if (profileSnapshot.exists()) {
+              const saved = profileSnapshot.data() as Partial<UserProfile>;
+              const loadedProfile: UserProfile = {
+                id: fbUser.uid,
+                displayName: fbUser.displayName || saved.displayName || initialUser.displayName,
+                email: fbUser.email || saved.email || initialUser.email,
+                createdAt: saved.createdAt || initialUser.createdAt,
+                consentAiProcessing: saved.consentAiProcessing !== undefined
+                  ? Boolean(saved.consentAiProcessing)
+                  : initialUser.consentAiProcessing,
+                emailNotifications: saved.emailNotifications !== undefined
+                  ? Boolean(saved.emailNotifications)
+                  : initialUser.emailNotifications,
+                expiryAlertThresholdDays: saved.expiryAlertThresholdDays !== undefined
+                  ? Number(saved.expiryAlertThresholdDays)
+                  : initialUser.expiryAlertThresholdDays,
+              };
+              setUser(loadedProfile);
+              saveUserProfile(loadedProfile);
+            } else {
+              // Initial user profile doc in Firestore
+              await saveUserProfileAsync(initialUser).catch((err) => {
+                console.warn("Could not seed initial profile to Firestore:", err);
+              });
+            }
           } catch (profileError) {
-            console.warn("Could not load account preferences; using safe defaults.");
-            setUser(defaults);
+            console.warn("Could not load account preferences from Firestore; using local preferences:", profileError);
           }
         } else {
           const guest = getUserProfile();
@@ -109,13 +128,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setError(null);
     try {
       await fbSignOut(auth);
-      // Clear private application data on sign out as required
-      localStorage.removeItem("warrantywise_products_v2_" + (firebaseUser?.uid || ""));
-      localStorage.removeItem("warrantywise_warranties_v2_" + (firebaseUser?.uid || ""));
-      localStorage.removeItem("warrantywise_claims_v2_" + (firebaseUser?.uid || ""));
-      localStorage.removeItem("warrantywise_documents_v2_" + (firebaseUser?.uid || ""));
-      localStorage.removeItem("warrantywise_services_v2_" + (firebaseUser?.uid || ""));
-      localStorage.removeItem("warrantywise_notifications_v2_" + (firebaseUser?.uid || ""));
+      // Clear active session keys
       localStorage.removeItem("warrantywise_user_v2");
 
       setFirebaseUser(null);
@@ -130,10 +143,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  const updateProfile = (updated: Partial<UserProfile>) => {
-    const newProfile = { ...user, ...updated };
+  const updateProfile = async (updated: Partial<UserProfile>): Promise<void> => {
+    const newProfile: UserProfile = {
+      ...user,
+      ...updated,
+      id: user.id || firebaseUser?.uid || "usr_guest",
+    };
     setUser(newProfile);
-    saveUserProfile(newProfile);
+    await saveUserProfileAsync(newProfile);
   };
 
   const clearError = () => setError(null);

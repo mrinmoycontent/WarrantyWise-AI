@@ -38,6 +38,7 @@ import {
   computeProductStatus,
   isDuplicateProduct,
   isDemoModeActive,
+  getUserProfile,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { extractDocumentApi } from "../services/apiClient.ts";
@@ -236,7 +237,9 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
   // Gemini Scanner Execution
   const handleProcessScanFile = async (selectedFile: File) => {
-    if (!user.consentAiProcessing) {
+    const latestProfile = getUserProfile();
+    const hasConsent = Boolean(user.consentAiProcessing || latestProfile.consentAiProcessing);
+    if (!hasConsent) {
       setScanError("AI processing is disabled. Enable AI document processing in Settings & Privacy before scanning.");
       return;
     }
