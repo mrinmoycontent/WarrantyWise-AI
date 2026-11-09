@@ -146,7 +146,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onOpenAuth}
             className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-medium text-slate-800 transition-colors cursor-pointer border border-slate-200"
-            title="Manage Firebase Account & Cloud Sync"
+            title="Manage your account"
           >
             <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-[10px] flex items-center justify-center">
               {user.displayName ? user.displayName.slice(0, 1).toUpperCase() : "U"}

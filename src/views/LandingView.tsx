@@ -220,7 +220,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onNavigate }) => {
               <div className="text-xs font-bold text-blue-600 font-mono mb-2">04. SEND & RESOLVE</div>
               <h4 className="text-sm font-semibold text-slate-900">Formal Claim Letter</h4>
               <p className="mt-1 text-xs text-slate-600">
-                Export an authoritative RMA demand with cited clauses and attached proof.
+                Draft an editable claim request using details and clauses supported by your uploaded evidence.
               </p>
             </div>
           </div>

@@ -46,7 +46,7 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
       <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-900 flex items-start gap-2.5">
         <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
         <div className="leading-relaxed">
-          <strong className="font-bold text-blue-950">4-Tier Adjudication Framework:</strong> Coverage is separated into confirmed, potential, potential exclusions, and unknown information. <span className="underline decoration-blue-400 font-semibold">A potential exclusion is never treated as an automatic claim rejection</span>—it indicates where factual clarification or statutory consumer rights apply.
+          <strong className="font-bold text-blue-950">4-Tier Evidence Review:</strong> Coverage is separated into confirmed, potential, potential exclusions, and unknown information. A potential exclusion is not treated as an automatic rejection; its relevance must be checked against the actual warranty wording and the facts of the case.
         </div>
       </div>
 
@@ -265,14 +265,13 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
               </span>
             </div>
 
-            {/* Crucial Consumer Rights Callout */}
             <div className="p-3 bg-amber-50/90 rounded-xl border-l-4 border-amber-500 text-xs text-amber-950 space-y-1">
               <div className="font-bold flex items-center gap-1.5 text-amber-900">
                 <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>Statutory Principle: Exclusion Clauses Require Provider Burden of Proof</span>
+                <span>Review before drawing a conclusion</span>
               </div>
               <p className="text-[11px] leading-relaxed text-amber-900/90">
-                A potential exclusion is simply a clause the manufacturer or insurer might invoke. Under consumer protection guidelines, general wear-and-tear or misuse exclusions do <strong>not</strong> grant automatic rejection unless the provider empirically proves the defect stemmed from user abuse rather than intrinsic component failure.
+                This is an evidence checklist, not a legal determination. Confirm the exact clause, the product condition and the cause of the fault with the warranty provider before deciding whether an exclusion applies.
               </p>
             </div>
 

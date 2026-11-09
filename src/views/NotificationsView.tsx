@@ -18,6 +18,7 @@ import {
   markNotificationAsRead,
   markAllNotificationsAsRead,
   addNotification,
+  isDemoModeActive,
 } from "../services/storageService.ts";
 import type { NotificationRecord, ProductItem } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
@@ -43,10 +44,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   });
 
   const handleSimulateReminder = () => {
-    const randomProduct = products[0] || { name: "Sample Device", id: "prod_01" };
+    if (!isDemoModeActive() || products.length === 0) return;
+    const randomProduct = products[0];
     addNotification({
       id: `notif_${Date.now()}`,
-      userId: "usr_demo_8821",
+      userId: randomProduct.userId,
       productId: randomProduct.id,
       type: "warranty_expiry",
       title: `30-Day Expiration Reminder: ${randomProduct.name}`,
@@ -86,12 +88,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {isDemoModeActive() && (
           <button
             onClick={handleSimulateReminder}
             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 transition-colors cursor-pointer"
           >
             Simulate 30-Day Alert
           </button>
+          )}
           <button
             onClick={markAllNotificationsAsRead}
             className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"

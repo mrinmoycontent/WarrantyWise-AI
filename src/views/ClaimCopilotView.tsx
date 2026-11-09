@@ -70,8 +70,8 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
     new Date().toISOString().split("T")[0]
   );
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
-  const [previousRepairs, setPreviousRepairs] = useState("None");
-  const [physicalDamage, setPhysicalDamage] = useState("None");
+  const [previousRepairs, setPreviousRepairs] = useState("");
+  const [physicalDamage, setPhysicalDamage] = useState("");
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -115,6 +115,10 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   };
 
   const handleRunCopilot = async () => {
+    if (!user.consentAiProcessing) {
+      setError("AI processing is disabled. Enable it in Settings & Privacy before using Claim Copilot.");
+      return;
+    }
     if (!activeProduct) {
       setError("Please select a registered product first.");
       return;
@@ -159,7 +163,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
 - **Coverage Tiers**: Confirmed coverage, potential coverage, potential exclusions (which are never equated with automatic rejection), and unknown information are separated.
 - **Safety**: Safe actions exclude opening appliances and forbid return shipping prior to RMA authorization.
 
-Review the findings below or ask me any question to clarify evidence or statutory rights!`,
+Review the evidence and identified information gaps below. Warranty decisions remain with the provider.`,
         },
       ]);
     } catch (err: unknown) {
@@ -172,6 +176,10 @@ Review the findings below or ask me any question to clarify evidence or statutor
   };
 
   const handleSendChatMessage = async () => {
+    if (!user.consentAiProcessing) {
+      setError("AI processing is disabled. Enable it in Settings & Privacy before using Claim Copilot.");
+      return;
+    }
     if (!chatInput.trim() || !activeProduct) return;
 
     const userMsg = chatInput.trim();
@@ -199,7 +207,7 @@ Review the findings below or ask me any question to clarify evidence or statutor
         {
           role: "assistant" as const,
           content:
-            "I noted that detail. Remember: under consumer rights law, potential exclusion clauses cited by a manufacturer do not constitute automatic grounds for rejection unless the company establishes proof of misuse.",
+            "I couldn't reach the analysis service just now. No new warranty or legal conclusion has been added. Please try again when the service is available.",
         },
       ]);
     } finally {

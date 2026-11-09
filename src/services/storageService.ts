@@ -108,9 +108,9 @@ export function getUserProfile(): UserProfile {
       displayName: "Demo Showcase User",
       email: "demo@warrantywise.local",
       createdAt: "2026-01-01T00:00:00.000Z",
-      consentAiProcessing: true,
-      emailNotifications: true,
-      expiryAlertThresholdDays: 45,
+      consentAiProcessing: false,
+      emailNotifications: false,
+      expiryAlertThresholdDays: 30,
     };
   }
 
@@ -119,11 +119,11 @@ export function getUserProfile(): UserProfile {
     return {
       id: auth.currentUser.uid,
       displayName: auth.currentUser.displayName || "Verified User",
-      email: auth.currentUser.email || "user@warrantywise.app",
+      email: auth.currentUser.email || "",
       createdAt: auth.currentUser.metadata.creationTime || new Date().toISOString(),
-      consentAiProcessing: true,
-      emailNotifications: true,
-      expiryAlertThresholdDays: 45,
+      consentAiProcessing: false,
+      emailNotifications: false,
+      expiryAlertThresholdDays: 30,
     };
   }
 
@@ -136,13 +136,13 @@ export function getUserProfile(): UserProfile {
 
   // Real user default
   const defaultUser: UserProfile = {
-    id: "usr_user_1",
-    displayName: "Mrinmoy Choudhury",
-    email: "mrinmoychoudhury2009@gmail.com",
+    id: "usr_guest",
+    displayName: "Guest Consumer",
+    email: "",
     createdAt: new Date().toISOString(),
-    consentAiProcessing: true,
-    emailNotifications: true,
-    expiryAlertThresholdDays: 45,
+    consentAiProcessing: false,
+    emailNotifications: false,
+    expiryAlertThresholdDays: 30,
   };
   localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(defaultUser));
   return defaultUser;
@@ -510,6 +510,9 @@ export function saveDocument(docData: UploadedDocument): void {
   const guaranteedDoc: UploadedDocument = {
     ...docData,
     userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+    // Only demo previews stay in localStorage. Real private files belong in Firebase Storage.
+    fileDataUrl: isDemoModeActive() ? (docData.fileDataUrl || "") : "",
+    downloadUrl: undefined,
   };
 
   const key = getKey(STORAGE_KEYS.DOCUMENTS_PREFIX);
@@ -537,7 +540,7 @@ export function saveDocument(docData: UploadedDocument): void {
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedDoc.userId) {
     const firestoreDocPayload = {
       ...guaranteedDoc,
-      fileDataUrl: guaranteedDoc.fileDataUrl && guaranteedDoc.fileDataUrl.length > 50000 ? "" : guaranteedDoc.fileDataUrl,
+      fileDataUrl: "",
     };
     const path = `users/${guaranteedDoc.userId}/documents/${guaranteedDoc.id}`;
     setDoc(doc(db, "users", guaranteedDoc.userId, "documents", guaranteedDoc.id), firestoreDocPayload).catch((err) => {
@@ -938,7 +941,7 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
   // Test Firestore Connection on boot as mandated
   testConnection().then((connected) => {
     if (connected) {
-      console.info("Firestore connection verified successfully.");
+      console.info("Firestore endpoint reached. Individual user operations are verified by their own reads and writes.");
     }
   });
 
@@ -1015,16 +1018,9 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         const cloudDocs: UploadedDocument[] = [];
         snapshot.forEach((d) => cloudDocs.push(d.data() as UploadedDocument));
         const key = `${STORAGE_KEYS.DOCUMENTS_PREFIX}${uid}`;
-        const rawExisting = localStorage.getItem(key);
-        const existingDocs: UploadedDocument[] = rawExisting ? JSON.parse(rawExisting) : [];
-        const mergedDocs = cloudDocs.map((cd) => {
-          const match = existingDocs.find((ed) => ed.id === cd.id);
-          return {
-            ...cd,
-            fileDataUrl: cd.fileDataUrl || match?.fileDataUrl || "",
-          };
-        });
-        localStorage.setItem(key, JSON.stringify(mergedDocs));
+        // Never merge local base64 previews into real account records.
+        const safeCloudDocs = cloudDocs.map((cd) => ({ ...cd, fileDataUrl: "", downloadUrl: undefined }));
+        localStorage.setItem(key, JSON.stringify(safeCloudDocs));
         notifyListeners();
       },
       (error) => {
@@ -1125,7 +1121,7 @@ export async function saveDocumentAsync(docData: UploadedDocument): Promise<void
     const payload = {
       ...docData,
       userId: auth.currentUser.uid,
-      fileDataUrl: docData.fileDataUrl && docData.fileDataUrl.length > 50000 ? "" : docData.fileDataUrl,
+      fileDataUrl: "",
     };
     await setDoc(doc(db, "users", auth.currentUser.uid, "documents", docData.id), payload);
   }

@@ -1,0 +1,30 @@
+WARRANTYWISE AI — SOURCE REPAIR NOTES
+
+This folder was produced from the WarrantyWise AI ZIP supplied in the chat. The original Firebase project configuration, named Firestore database ID, authentication integration, Firestore rules, Gemini backend and existing screens were retained.
+
+TARGETED CHANGES
+1. Firestore errors no longer serialize account email, UID, provider details or document paths into browser logs or user-facing errors.
+2. Removed duplicate Firestore auth-listener initialization from AuthContext; storageService retains its single auth listener.
+3. Removed Firebase implementation wording from account-facing UI labels.
+4. Private document bytes are not cached in localStorage or Firestore for real accounts; they stay in Firebase Storage. Persistent bearer download URLs are no longer written to records.
+5. Storage upload validation now requires both an allowed MIME type and allowed extension; failures are not silently represented as successful cloud uploads.
+6. Invoice/receipt extraction is prevented from populating warranty policy fields in the server sanitizer. Warranty fields are populated only from uploaded warranty cards, booklets or extended contracts, and only when the extraction has supporting evidence quotes.
+7. Product-registration scanning clears old form fields before a new scan and no longer treats purchase date as warranty start date. Warranty terms are blank for invoice/receipt documents.
+8. Removed fake one-click SVG sample invoices that said “Valid Manufacturer Warranty” while not being real documents.
+9. Product editing no longer invents provider, commencement date, parts coverage or labour coverage when there is no warranty record. Default currency is INR; service records use the product currency.
+10. Product document uploads show failures and do not silently save local-only metadata as if the file were backed up.
+11. Removed unsupported legal assertion about statutory burden of proof; claim UI now describes itself as an evidence review, not a legal determination.
+12. Demo mode banner identifies sample warranty terms as illustrative and unverified.
+
+IMPORTANT FIREBASE NOTE
+The firebase-applet-config.json file is intentionally retained. Firebase browser configuration (project ID, auth domain, storage bucket and web API key) is client configuration, not a service-account secret. Do not delete it or paste a private service-account key into the frontend. Restrict the web API key to the required APIs and authorized domains in Google Cloud Console.
+
+MANUAL VERIFICATION STILL REQUIRED
+- Run the app against the actual Firebase project and confirm Google sign-in.
+- Confirm Storage bucket is enabled and Storage rules are deployed.
+- Upload a real invoice while signed in; verify only purchase details are populated.
+- Upload a separate warranty booklet; verify each policy term against the source page.
+- Sign in as a second test user and verify the first user's Firestore and Storage data are inaccessible.
+- Verify current Firestore rules are deployed; editing firestore.rules locally does not deploy them.
+
+No credentials, cloud services or remote Firebase settings were changed by this package.

@@ -15,8 +15,8 @@ import type {
 
 export const initialUser: UserProfile = {
   id: "usr_demo_8821",
-  email: "mrinmoychoudhury2009@gmail.com",
-  displayName: "Mrinmoy Choudhury",
+  email: "demo@example.invalid",
+  displayName: "Demo Consumer",
   createdAt: "2024-01-15T09:00:00.000Z",
   consentAiProcessing: true,
   emailNotifications: true,
@@ -410,7 +410,7 @@ export const sampleClaims: ClaimRecord[] = [
       claim_draft: {
         subject: "WARRANTY RMA REQUEST: Dyson V15 Detect (Serial: SN-V15-8829104) Motor Pulsing Failure",
         recipient_type: "Dyson Customer Support & Warranty RMA",
-        body: `Dear Dyson Warranty Support Team,\n\nI am writing to formally request warranty remediation for my Dyson V15 Detect Absolute cordless vacuum cleaner (Serial Number: SN-V15-8829104), purchased on January 10, 2024 from Target.\n\nOn October 18, 2024, while vacuuming under normal household conditions, the machine began pulsing three times and shutting down completely within 2 seconds of trigger activation. The screen reports an airway blockage, although the filter is pristine, freshly washed and dried for 48 hours, and the cyclone pathways are clear. The issue persists with all wands and motorized cleaner heads detached.\n\nUnder Dyson's 2-Year Limited Manufacturer Warranty, valid through January 10, 2026, I am requesting an authorized RMA return label and factory repair or replacement of the motor body.\n\nAttached are:\n1. Copy of Target purchase receipt\n2. Photo of serial number label\n3. Video demonstrating bare-body pulsing fault\n\nPlease confirm RMA dispatch instructions at your earliest convenience.\n\nSincerely,\nMrinmoy Choudhury\nPhone: (555) 019-2834`,
+        body: `Dear Dyson Warranty Support Team,\n\nI am writing to formally request warranty remediation for my Dyson V15 Detect Absolute cordless vacuum cleaner (Serial Number: SN-V15-8829104), purchased on January 10, 2024 from Target.\n\nOn October 18, 2024, while vacuuming under normal household conditions, the machine began pulsing three times and shutting down completely within 2 seconds of trigger activation. The screen reports an airway blockage, although the filter is pristine, freshly washed and dried for 48 hours, and the cyclone pathways are clear. The issue persists with all wands and motorized cleaner heads detached.\n\nUnder Dyson's 2-Year Limited Manufacturer Warranty, valid through January 10, 2026, I am requesting an authorized RMA return label and factory repair or replacement of the motor body.\n\nAttached are:\n1. Copy of Target purchase receipt\n2. Photo of serial number label\n3. Video demonstrating bare-body pulsing fault\n\nPlease confirm RMA dispatch instructions at your earliest convenience.\n\nSincerely,\nDemo Consumer\nPhone: (555) 019-2834`,
         evidence_attachments_list: [
           "Target_Receipt_TGT88129481.pdf",
           "Serial_Number_Sticker_V15.jpg",

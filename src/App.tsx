@@ -122,7 +122,7 @@ function AppContent() {
             <div className="flex items-center gap-2">
               <span className="text-base">🎭</span>
               <span>
-                <strong>Demo Presentation Mode Active:</strong> Showing presentation sample records with varied warranty statuses. Real user records are isolated and safe.
+                <strong>Demo Presentation Mode Active:</strong> Showing illustrative sample records only. Sample warranty terms are not verified manufacturer policies and are not real customer data.
               </span>
             </div>
             <button

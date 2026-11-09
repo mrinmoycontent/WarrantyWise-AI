@@ -29,7 +29,7 @@ import firebaseConfig from "../../firebase-applet-config.json";
 // Initialize Firebase App
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-/* CRITICAL: The app will break without passing firestoreDatabaseId */
+// Use the provisioned named database. Keep this configuration in the app service layer, not UI.
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
@@ -45,47 +45,18 @@ export enum OperationType {
   WRITE = "write",
 }
 
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
+/** Privacy-safe Firestore error handling. Never expose account identifiers, email addresses,
+ * provider metadata, document paths, tokens, or Firebase configuration to the UI or logs. */
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  _path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error("Firestore Error: ", JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const code = typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code || "unknown")
+    : "unknown";
+  console.error("WarrantyWise data operation failed.", { operationType, code });
+  throw new Error("We couldn't complete that data action. Please check your connection and try again.");
 }
 
 // MANDATORY: Validate connection on boot
@@ -98,8 +69,11 @@ export async function testConnection(): Promise<boolean> {
       console.warn("Please check your Firebase configuration or internet connection.");
       return false;
     }
-    // Expected permission error on non-existent test document in hardened default-deny rules
-    return true;
+    // A permission-denied response proves the Firestore endpoint was reached, not that
+    // every user data operation is authorized. Let each real operation verify its own access.
+    const code = typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code || "") : "";
+    return code === "permission-denied";
   }
 }
 
@@ -109,7 +83,7 @@ export async function signInWithGoogle(): Promise<FirebaseUser> {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (err: unknown) {
-    console.error("Google sign in failed:", err);
+    console.error("Google sign in failed.", { code: (err as { code?: string })?.code || "unknown" });
     throw err;
   }
 }

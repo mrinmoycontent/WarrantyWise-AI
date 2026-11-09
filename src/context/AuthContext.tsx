@@ -10,11 +10,12 @@ import {
   signInWithPopup,
   signOut as fbSignOut,
 } from "firebase/auth";
+import { doc, getDoc } from "firebase/firestore";
+import { db } from "../services/firebase.ts";
 import { auth, googleProvider } from "../services/firebase.ts";
 import {
   getUserProfile,
   saveUserProfile,
-  initializeFirestoreSync,
 } from "../services/storageService.ts";
 import type { UserProfile } from "../types/warranty.ts";
 
@@ -44,26 +45,37 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const unsubscribe = onAuthStateChanged(
       auth,
       async (fbUser) => {
+        setLoading(true);
         setFirebaseUser(fbUser);
         if (fbUser) {
-          const profile: UserProfile = {
+          const defaults: UserProfile = {
             id: fbUser.uid,
             displayName: fbUser.displayName || "Google Account User",
-            email: fbUser.email || "user@warrantywise.app",
+            email: fbUser.email || "",
             createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
-            consentAiProcessing: true,
-            emailNotifications: true,
-            expiryAlertThresholdDays: 45,
+            consentAiProcessing: false,
+            emailNotifications: false,
+            expiryAlertThresholdDays: 30,
           };
-          saveUserProfile(profile);
-          setUser(profile);
-          // Initialize real-time Firestore listeners for this authenticated user
-          initializeFirestoreSync(fbUser.uid);
+          try {
+            const profileSnapshot = await getDoc(doc(db, "users", fbUser.uid));
+            const saved = profileSnapshot.exists() ? profileSnapshot.data() : {};
+            const profile: UserProfile = {
+              ...defaults,
+              ...saved,
+              id: fbUser.uid,
+              displayName: fbUser.displayName || saved.displayName || defaults.displayName,
+              email: fbUser.email || saved.email || "",
+            };
+            setUser(profile);
+            saveUserProfile(profile);
+          } catch (profileError) {
+            console.warn("Could not load account preferences; using safe defaults.");
+            setUser(defaults);
+          }
         } else {
-          // Fall back to clean guest / offline profile
           const guest = getUserProfile();
           setUser(guest);
-          initializeFirestoreSync(null);
         }
         setLoading(false);
       },
@@ -104,6 +116,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       localStorage.removeItem("warrantywise_documents_v2_" + (firebaseUser?.uid || ""));
       localStorage.removeItem("warrantywise_services_v2_" + (firebaseUser?.uid || ""));
       localStorage.removeItem("warrantywise_notifications_v2_" + (firebaseUser?.uid || ""));
+      localStorage.removeItem("warrantywise_user_v2");
 
       setFirebaseUser(null);
       const guest = getUserProfile();

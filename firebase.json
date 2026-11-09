@@ -1,0 +1,8 @@
+{
+  "firestore": {
+    "databaseId": "ai-studio-warrantywiseai-df59ab7b-c19e-462a-b6dc-ff3150828e71",
+    "rules": "firestore.rules",
+    "edition": "ENTERPRISE",
+    "dataAccessMode": "FIRESTORE_NATIVE"
+  }
+}

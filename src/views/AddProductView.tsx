@@ -37,10 +37,10 @@ import {
   saveDocumentAsync,
   computeProductStatus,
   isDuplicateProduct,
+  isDemoModeActive,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { extractDocumentApi } from "../services/apiClient.ts";
-import { testSampleDocuments } from "../data/seedData.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
 import {
   formatCurrencyAmount,
@@ -95,7 +95,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
   const [category, setCategory] = useState("Consumer Electronics");
 
   // Purchase Info
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [purchaseDate, setPurchaseDate] = useState("");
   const [retailer, setRetailer] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [purchasePrice, setPurchasePrice] = useState<number | string>("");
@@ -107,36 +107,26 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
   const [warrantyType, setWarrantyType] = useState<
     "manufacturer" | "extended" | "seller" | "protection_plan"
   >("manufacturer");
-  const [durationMonths, setDurationMonths] = useState<number>(12);
+  const [durationMonths, setDurationMonths] = useState<number>(0);
   const [commencementBasis, setCommencementBasis] = useState<
-    "purchase_date" | "delivery_date" | "registration_date" | "pending_verification"
-  >("purchase_date");
-  const [startDate, setStartDate] = useState(() => new Date().toISOString().split("T")[0]);
-  const [hasExplicitEndDate, setHasExplicitEndDate] = useState(true);
-  const [endDate, setEndDate] = useState(() => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() + 1);
-    return d.toISOString().split("T")[0];
-  });
-  const [partsCoverage, setPartsCoverage] = useState("100% manufacturer hardware defects");
-  const [labourCoverage, setLabourCoverage] = useState("100% authorized service center labor");
-  const [exclusionsText, setExclusionsText] = useState(
-    "Accidental drops; liquid submersion; unauthorized modification; normal wear & tear"
-  );
-  const [conditionsText, setConditionsText] = useState(
-    "Retain original purchase invoice; report defect within 14 days"
-  );
+    "purchase_date" | "delivery_date" | "registration_date" | "custom" | "pending_verification"
+  >("pending_verification");
+  const [startDate, setStartDate] = useState("");
+  const [hasExplicitEndDate, setHasExplicitEndDate] = useState(false);
+  const [endDate, setEndDate] = useState("");
+  const [partsCoverage, setPartsCoverage] = useState("");
+  const [labourCoverage, setLabourCoverage] = useState("");
+  const [exclusionsText, setExclusionsText] = useState("");
+  const [conditionsText, setConditionsText] = useState("");
 
   // Extended Warranty Collapsible
   const [hasExtendedWarranty, setHasExtendedWarranty] = useState(false);
   const [extendedProvider, setExtendedProvider] = useState("");
   const [extendedPolicyNumber, setExtendedPolicyNumber] = useState("");
-  const [extendedDurationMonths, setExtendedDurationMonths] = useState<number>(12);
+  const [extendedDurationMonths, setExtendedDurationMonths] = useState<number>(0);
   const [extendedStartDate, setExtendedStartDate] = useState("");
   const [extendedEndDate, setExtendedEndDate] = useState("");
-  const [extendedCoverageDetails, setExtendedCoverageDetails] = useState(
-    "Zero deductible, accidental liquid & drop protection, authorized OEM parts"
-  );
+  const [extendedCoverageDetails, setExtendedCoverageDetails] = useState("");
 
   // Multi-Document Staging
   const [stagedDocuments, setStagedDocuments] = useState<StagedDocument[]>([]);
@@ -201,10 +191,10 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       "image/webp",
       "application/pdf",
     ];
-    const isImage = validMimes.includes(file.type.toLowerCase());
+    const isImage = validMimes.includes((file.type || "").toLowerCase());
     const isExtOk = /\.(jpe?g|png|webp|pdf)$/i.test(file.name);
 
-    if (!isImage && !isExtOk) {
+    if ((file.type && !isImage) || !isExtOk) {
       return "Supported formats: PDF, JPG, JPEG, PNG, and WEBP only.";
     }
     const maxSizeBytes = 10 * 1024 * 1024; // 10MB
@@ -230,7 +220,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         id: `stage_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         name: file.name,
         size: file.size,
-        type: file.type || (file.name.endsWith(".pdf") ? "application/pdf" : "image/jpeg"),
+        type: file.type || (/\.pdf$/i.test(file.name) ? "application/pdf" : /\.png$/i.test(file.name) ? "image/png" : /\.webp$/i.test(file.name) ? "image/webp" : "image/jpeg"),
         dataUrl,
         category,
         file,
@@ -246,6 +236,10 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
   // Gemini Scanner Execution
   const handleProcessScanFile = async (selectedFile: File) => {
+    if (!user.consentAiProcessing) {
+      setScanError("AI processing is disabled. Enable AI document processing in Settings & Privacy before scanning.");
+      return;
+    }
     const err = validateFile(selectedFile);
     if (err) {
       setScanError(err);
@@ -253,6 +247,15 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
     }
 
     setScanError(null);
+    setExtractionResult(null);
+    // Reset every field before processing a new file so data from the previous document cannot leak in.
+    setName(""); setBrand(""); setModel(""); setSerialNumber(""); setCategory("");
+    setPurchaseDate(""); setRetailer(""); setInvoiceNumber(""); setPurchasePrice(""); setCurrency("INR");
+    setProvider(""); setDurationMonths(0); setCommencementBasis("pending_verification");
+    setStartDate(""); setEndDate(""); setHasExplicitEndDate(false);
+    setPartsCoverage(""); setLabourCoverage(""); setExclusionsText(""); setConditionsText("");
+    setHasExtendedWarranty(false); setExtendedProvider(""); setExtendedPolicyNumber("");
+    setExtendedDurationMonths(0); setExtendedStartDate(""); setExtendedEndDate(""); setExtendedCoverageDetails("");
     setIsScanning(true);
     setScanStep("Reading document pixels & analyzing visual layout...");
 
@@ -263,7 +266,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         setScanStep("Invoking Gemini 3.8 Flash multimodal legal document parser...");
         const result = await extractDocumentApi(
           dataUrl,
-          selectedFile.type || "image/jpeg",
+          selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf" : /\.png$/i.test(selectedFile.name) ? "image/png" : /\.webp$/i.test(selectedFile.name) ? "image/webp" : "image/jpeg"),
           selectedFile.name
         );
 
@@ -272,67 +275,41 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
         setExtractionResult(result);
 
-        // Auto-fill Product Info
-        if (result.product?.name) setName(result.product.name);
-        if (result.product?.brand) setBrand(result.product.brand);
-        if (result.product?.model) setModel(result.product.model);
-        if (result.product?.serial_number) setSerialNumber(result.product.serial_number);
-        if (result.product?.category) setCategory(result.product.category);
+        // Replace all values with this document's extraction; never preserve stale form values.
+        setName(result.product?.name || "");
+        setBrand(result.product?.brand || "");
+        setModel(result.product?.model || "");
+        setSerialNumber(result.product?.serial_number || "");
+        setCategory(result.product?.category || "");
+        setPurchaseDate(result.purchase?.purchase_date || "");
+        setRetailer(result.purchase?.retailer_name || "");
+        setInvoiceNumber(result.purchase?.invoice_number || "");
+        setPurchasePrice(typeof result.purchase?.price === "number" ? result.purchase.price : "");
+        setCurrency(result.purchase?.currency || "INR");
 
-        // Auto-fill Purchase Info
-        if (result.purchase?.purchase_date) {
-          setPurchaseDate(result.purchase.purchase_date);
-          setStartDate(result.purchase.purchase_date);
-        }
-        if (result.purchase?.retailer_name) setRetailer(result.purchase.retailer_name);
-        if (result.purchase?.invoice_number) setInvoiceNumber(result.purchase.invoice_number);
-        if (typeof result.purchase?.price === "number") setPurchasePrice(result.purchase.price);
-
-        // Currency Detection from Document
-        if (result.purchase?.currency) {
-          const detectedIso = result.purchase.currency.toUpperCase().trim();
-          setCurrency(detectedIso);
-        }
-
-        // Auto-fill Warranty Info
-        if (result.warranty?.provider) {
-          setProvider(result.warranty.provider);
-        } else if (result.product?.brand) {
-          setProvider(`${result.product.brand} Official`);
-        }
-
-        if (result.warranty?.type) {
-          if (["manufacturer", "extended", "retailer", "commercial"].includes(result.warranty.type)) {
-            setWarrantyType(
-              result.warranty.type === "retailer"
-                ? "seller"
-                : result.warranty.type === "commercial"
-                ? "protection_plan"
-                : (result.warranty.type as any)
-            );
-          }
-        }
-
-        if (result.warranty?.duration_months) {
-          const m = Number(result.warranty.duration_months);
-          setDurationMonths(m);
-          if (result.purchase?.purchase_date) {
-            recalculateEndDate(result.purchase.purchase_date, m);
-          }
-        }
-
-        if (result.warranty?.end_date) {
-          setEndDate(result.warranty.end_date);
-          setHasExplicitEndDate(true);
-        }
-
-        if (result.warranty?.parts_coverage) setPartsCoverage(result.warranty.parts_coverage);
-        if (result.warranty?.labour_coverage) setLabourCoverage(result.warranty.labour_coverage);
-        if (result.warranty?.exclusions && result.warranty.exclusions.length > 0) {
-          setExclusionsText(result.warranty.exclusions.join("; "));
-        }
-        if (result.warranty?.conditions && result.warranty.conditions.length > 0) {
-          setConditionsText(result.warranty.conditions.join("; "));
+        // Purchase documents establish purchase details, not warranty terms. Policy terms
+        // are populated only from an actual warranty card/booklet/extended contract.
+        const isPolicyDocument = ["warranty_card", "warranty_booklet", "extended_contract"].includes(result.document_type);
+        if (isPolicyDocument) {
+          const extractedType = result.warranty?.type;
+          const mappedType = extractedType === "retailer" ? "seller"
+            : extractedType === "commercial" ? "protection_plan"
+            : extractedType === "extended" ? "extended" : "manufacturer";
+          setProvider(result.warranty?.provider || "");
+          setWarrantyType(mappedType);
+          setDurationMonths(Number(result.warranty?.duration_months) || 0);
+          setStartDate(result.warranty?.start_date || "");
+          setEndDate(result.warranty?.end_date || "");
+          setHasExplicitEndDate(Boolean(result.warranty?.end_date));
+          setCommencementBasis(result.warranty?.start_date ? "custom" : "pending_verification");
+          setPartsCoverage(result.warranty?.parts_coverage || "");
+          setLabourCoverage(result.warranty?.labour_coverage || "");
+          setExclusionsText((result.warranty?.exclusions || []).join("; "));
+          setConditionsText((result.warranty?.conditions || []).join("; "));
+        } else {
+          setProvider(""); setDurationMonths(0); setCommencementBasis("pending_verification");
+          setStartDate(""); setEndDate(""); setHasExplicitEndDate(false);
+          setPartsCoverage(""); setLabourCoverage(""); setExclusionsText(""); setConditionsText("");
         }
 
         // Attach scanned document to staged documents automatically
@@ -340,9 +317,11 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           id: `scan_${Date.now()}`,
           name: selectedFile.name,
           size: selectedFile.size,
-          type: selectedFile.type || "image/jpeg",
+          type: selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf" : /\.png$/i.test(selectedFile.name) ? "image/png" : /\.webp$/i.test(selectedFile.name) ? "image/webp" : "image/jpeg"),
           dataUrl,
-          category: "invoice",
+          category: result.document_type === "warranty_card" ? "warranty_card"
+            : result.document_type === "warranty_booklet" ? "booklet"
+            : "invoice",
           file: selectedFile,
         };
         setStagedDocuments((prev) => {
@@ -366,21 +345,6 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       }
     };
     reader.readAsDataURL(selectedFile);
-  };
-
-  // Sample load for quick testing
-  const handleLoadSample = (sample: (typeof testSampleDocuments)[0]) => {
-    // Determine sample currency and simulated file
-    const isINR = sample.previewSnippet.includes("₹") || sample.title.includes("INR");
-    const currencySymbol = isINR ? "₹" : "$";
-    const priceText = isINR ? "₹1,29,999.00" : "$1,899.99";
-
-    const svgMock = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="%23f8fafc"/><text x="30" y="50" font-family="sans-serif" font-size="18" font-weight="bold" fill="%230f172a">${sample.brand} Official Tax Invoice</text><text x="30" y="90" font-family="sans-serif" font-size="13" fill="%23475569">Item: ${sample.title}</text><text x="30" y="120" font-family="sans-serif" font-size="13" fill="%23475569">Retailer: ${sample.retailer}</text><text x="30" y="150" font-family="sans-serif" font-size="13" fill="%232563eb">Total: ${priceText} | Valid Manufacturer Warranty</text></svg>`;
-
-    // Create a mock File object
-    const blob = new Blob([svgMock], { type: "image/svg+xml" });
-    const file = new File([blob], sample.fileName, { type: "image/jpeg" });
-    handleProcessScanFile(file);
   };
 
   // Handle Form Submission
@@ -425,10 +389,10 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         extendedDetails = {
           provider: extendedProvider.trim(),
           policyNumber: extendedPolicyNumber.trim() || undefined,
-          durationMonths: Number(extendedDurationMonths) || 12,
+          durationMonths: Number(extendedDurationMonths) || 0,
           startDate: extendedStartDate || "",
           endDate: extendedEndDate || "",
-          coverageDetails: extendedCoverageDetails.trim() || "Full extended coverage",
+          coverageDetails: extendedCoverageDetails.trim(),
         };
       }
 
@@ -437,17 +401,11 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       for (let idx = 0; idx < stagedDocuments.length; idx++) {
         const sDoc = stagedDocuments[idx];
         const docId = `doc_${Date.now()}_${idx}`;
-        let downloadUrl = "";
         let storagePath = "";
 
-        if (sDoc.file && user.id) {
-          try {
-            const uploadRes = await uploadDocumentToStorage(user.id, sDoc.file, docId);
-            downloadUrl = uploadRes.downloadUrl;
-            storagePath = uploadRes.storagePath;
-          } catch (storageErr) {
-            console.warn("Storage upload notice:", storageErr);
-          }
+        if (sDoc.file && user.id && !isDemoModeActive()) {
+          const uploadRes = await uploadDocumentToStorage(user.id, sDoc.file, docId);
+          storagePath = uploadRes.storagePath;
         }
 
         const docType: UploadedDocument["documentType"] =
@@ -464,9 +422,8 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           fileName: sDoc.name,
           fileSize: sDoc.size,
           mimeType: sDoc.type,
-          fileDataUrl: sDoc.dataUrl,
+          fileDataUrl: isDemoModeActive() ? sDoc.dataUrl : "",
           storagePath: storagePath || undefined,
-          downloadUrl: downloadUrl || undefined,
           documentType: docType,
           uploadedAt: new Date().toISOString(),
           extractionResult: extractionResult || undefined,
@@ -476,23 +433,28 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         savedDocIds.push(docId);
       }
 
-      // Create Warranty Record
-      const newWarranty: WarrantyRecord = {
+      // Create a warranty record only when the user supplied warranty information.
+      const hasWarrantyDetails = Boolean(
+        provider.trim() || Number(durationMonths) > 0 || finalStartDate || finalEndDate ||
+        partsCoverage.trim() || labourCoverage.trim() || exclusions.length || conditions.length ||
+        hasExtendedWarranty
+      );
+      const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
         id: warrantyId,
         productId,
         userId: user.id,
-        provider: provider.trim() || brand.trim(),
+        provider: provider.trim(),
         warrantyType,
-        durationMonths: Number(durationMonths) || 12,
+        durationMonths: Number(durationMonths) || 0,
         commencementBasis,
         startDate: finalStartDate,
         endDate: finalEndDate,
         partsCoverage,
         labourCoverage,
-        exclusions: exclusions.length > 0 ? exclusions : ["Physical drops", "Liquid damage", "Unauthorized repair"],
-        conditions: conditions.length > 0 ? conditions : ["Original proof of purchase required"],
-        claimProcedure: "Submit online RMA request or contact customer care.",
-        requiredDocuments: stagedDocuments.length > 0 ? stagedDocuments.map((d) => d.name) : ["Purchase Invoice"],
+        exclusions,
+        conditions,
+        claimProcedure: "",
+        requiredDocuments: stagedDocuments.map((d) => d.name),
         serviceContacts: extractionResult?.warranty?.service_contacts
           ? {
               phone: extractionResult.warranty.service_contacts.phone || undefined,
@@ -504,7 +466,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         extendedWarranty: extendedDetails,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      };
+      } : null;
 
       // Construct Product Item
       const rawProduct: ProductItem = {
@@ -512,25 +474,25 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         userId: user.id,
         name: name.trim(),
         brand: brand.trim(),
-        model: model.trim() || "Standard Model",
+        model: model.trim(),
         serialNumber: serialNumber.trim() || "PENDING-SERIAL",
-        category,
+        category: category || "Unspecified",
         purchaseDate,
-        retailer: retailer.trim() || "Direct Retailer",
+        retailer: retailer.trim(),
         purchasePrice: typeof purchasePrice === "number" ? purchasePrice : parseFloat(purchasePrice) || 0,
         currency: currency.toUpperCase().trim() || "INR",
         invoiceNumber: invoiceNumber.trim(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status: "active", // dynamically computed by computeProductStatus
-        warrantyId,
+        warrantyId: newWarranty ? warrantyId : undefined,
         documentIds: savedDocIds,
       };
 
       // Calculate dynamic warranty status using verified dates & terms
-      const computedProduct = computeProductStatus(rawProduct, [newWarranty]);
+      const computedProduct = computeProductStatus(rawProduct, newWarranty ? [newWarranty] : []);
 
-      await saveWarrantyAsync(newWarranty);
+      if (newWarranty) await saveWarrantyAsync(newWarranty);
       await saveProductAsync(computedProduct);
       setIsSubmitting(false);
       onProductCreated(computedProduct);
@@ -665,31 +627,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 </div>
               </div>
 
-              {/* Quick Sample Invoices */}
-              <div className="space-y-2 pt-2">
-                <div className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Try With Verified Test Documents (1-Click Test Drive)</span>
-                </div>
-                <div className="grid sm:grid-cols-2 gap-2">
-                  {testSampleDocuments.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => handleLoadSample(s)}
-                      className="p-2.5 text-left bg-white hover:bg-blue-50/60 rounded-xl border border-slate-200 hover:border-blue-300 transition-colors text-xs flex items-start gap-2 cursor-pointer shadow-2xs"
-                    >
-                      <div className="w-6 h-6 rounded bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-[10px] shrink-0 mt-0.5">
-                        {s.brand.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 truncate">{s.title}</div>
-                        <div className="text-[11px] text-slate-500 truncate">{s.previewSnippet}</div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
+
             </>
           )}
 
@@ -856,6 +794,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-blue-600 text-xs transition-colors"
               >
+                <option value="">Select category (optional)</option>
                 <option value="Consumer Electronics">Consumer Electronics</option>
                 <option value="Laptops & Computers">Laptops & Computers</option>
                 <option value="Smartphones & Tablets">Smartphones & Tablets</option>
@@ -1073,6 +1012,9 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 <option value="registration_date">
                   Terms specify warranty commences upon Online Product Registration
                 </option>
+                <option value="custom">
+                  Date stated in uploaded warranty document (verify manually)
+                </option>
                 <option value="pending_verification">
                   Commencement trigger unverified / pending documentation (Sets status to Pending Verification)
                 </option>
@@ -1196,7 +1138,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                       type="number"
                       min="1"
                       value={extendedDurationMonths}
-                      onChange={(e) => setExtendedDurationMonths(parseInt(e.target.value) || 12)}
+                      onChange={(e) => setExtendedDurationMonths(Math.max(0, parseInt(e.target.value) || 0))}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-blue-600 text-xs"
                     />
                   </div>

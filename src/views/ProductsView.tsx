@@ -40,6 +40,7 @@ import {
   saveWarrantyAsync,
   saveDocumentAsync,
   saveServiceRecordAsync,
+  isDemoModeActive,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
@@ -90,7 +91,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     purchaseDate: "",
     retailer: "",
     purchasePrice: 0,
-    currency: "USD",
+    currency: "INR",
     invoiceNumber: "",
     // Warranty info
     provider: "",
@@ -107,6 +108,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   >("receipt");
   const [docFileName, setDocFileName] = useState("");
   const [docDataUrl, setDocDataUrl] = useState("");
+  const [docUploadError, setDocUploadError] = useState<string | null>(null);
   const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
   const [isDocUploading, setIsDocUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -118,7 +120,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     serviceProvider: "",
     serviceType: "repair" as "repair" | "maintenance" | "inspection" | "replacement",
     cost: 0,
-    coveredUnderWarranty: true,
+    coveredUnderWarranty: false,
     diagnosisReport: "",
     partsReplaced: "",
   });
@@ -177,11 +179,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       purchasePrice: p.purchasePrice,
       currency: p.currency,
       invoiceNumber: p.invoiceNumber,
-      provider: warr?.provider || p.brand,
-      startDate: warr?.startDate || p.purchaseDate,
+      provider: warr?.provider || "",
+      startDate: warr?.startDate || "",
       endDate: warr?.endDate || "",
-      partsCoverage: warr?.partsCoverage || "Hardware defects",
-      labourCoverage: warr?.labourCoverage || "Authorized service",
+      partsCoverage: warr?.partsCoverage || "",
+      labourCoverage: warr?.labourCoverage || "",
     });
   };
 
@@ -210,7 +212,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     if (existingWarr) {
       const updatedWarr: WarrantyRecord = {
         ...existingWarr,
-        provider: editForm.provider || editForm.brand,
+        provider: editForm.provider.trim(),
         startDate: editForm.startDate,
         endDate: editForm.endDate,
         partsCoverage: editForm.partsCoverage,
@@ -230,6 +232,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   // Handle Document Upload for Product
   const handleDocFileSelect = (file: File) => {
+    setDocUploadError(null);
+    const isAllowedExtension = /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
+    const allowedMimes = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+    if (!isAllowedExtension || (file.type && !allowedMimes.includes(file.type.toLowerCase())) || file.size <= 0 || file.size > 10 * 1024 * 1024) {
+      setDocUploadError("Choose a PDF, JPG, PNG or WEBP file smaller than 10 MB.");
+      setSelectedDocFile(null);
+      setDocFileName("");
+      setDocDataUrl("");
+      return;
+    }
     setSelectedDocFile(file);
     setDocFileName(file.name);
     const reader = new FileReader();
@@ -240,22 +252,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   };
 
   const handleSaveUploadedDoc = async () => {
-    if (!selectedProduct || !docFileName) return;
+    if (!selectedProduct || !selectedDocFile || !docFileName) {
+      setDocUploadError("Choose a document file before attaching it.");
+      return;
+    }
     setIsDocUploading(true);
+    setDocUploadError(null);
 
     try {
       const docId = `doc_${Date.now()}`;
-      let downloadUrl = "";
-      let storagePath = "";
+      let storagePath: string | undefined;
 
-      if (selectedDocFile && selectedProduct.userId) {
-        try {
-          const uploadRes = await uploadDocumentToStorage(selectedProduct.userId, selectedDocFile, docId);
-          downloadUrl = uploadRes.downloadUrl;
-          storagePath = uploadRes.storagePath;
-        } catch (err) {
-          console.warn("Storage upload fallback in ProductsView:", err);
+      let demoPreview = "";
+      if (isDemoModeActive()) {
+        demoPreview = docDataUrl;
+      } else {
+        if (!selectedProduct.userId || selectedProduct.userId === "usr_guest" || selectedProduct.userId.startsWith("usr_demo")) {
+          throw new Error("Sign in with Google before attaching a private document.");
         }
+        const uploadRes = await uploadDocumentToStorage(selectedProduct.userId, selectedDocFile, docId);
+        storagePath = uploadRes.storagePath;
       }
 
       const newDoc: UploadedDocument = {
@@ -263,11 +279,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         userId: selectedProduct.userId,
         productId: selectedProduct.id,
         fileName: docFileName,
-        fileSize: selectedDocFile?.size || 120000,
-        mimeType: selectedDocFile?.type || "image/jpeg",
-        fileDataUrl: docDataUrl,
-        storagePath: storagePath || undefined,
-        downloadUrl: downloadUrl || undefined,
+        fileSize: selectedDocFile.size,
+        mimeType: selectedDocFile.type || (/\.pdf$/i.test(selectedDocFile.name) ? "application/pdf" : /\.png$/i.test(selectedDocFile.name) ? "image/png" : /\.webp$/i.test(selectedDocFile.name) ? "image/webp" : "image/jpeg"),
+        fileDataUrl: demoPreview,
+        storagePath,
         documentType: docType,
         uploadedAt: new Date().toISOString(),
         verifiedByUser: true,
@@ -278,8 +293,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       setSelectedDocFile(null);
       setDocFileName("");
       setDocDataUrl("");
+      setDocUploadError(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (err) {
-      console.error("Save document error:", err);
+      setDocUploadError(err instanceof Error ? err.message : "The document was not saved. Please try again.");
     } finally {
       setIsDocUploading(false);
     }
@@ -295,12 +312,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       productId: selectedProduct.id,
       userId: selectedProduct.userId,
       serviceDate: serviceForm.serviceDate,
-      serviceProvider: serviceForm.serviceProvider || "Authorized Service Center",
+      serviceProvider: serviceForm.serviceProvider.trim() || "Not specified",
       serviceType: serviceForm.serviceType,
       cost: Number(serviceForm.cost) || 0,
-      currency: "USD",
+      currency: selectedProduct.currency || "INR",
       coveredUnderWarranty: serviceForm.coveredUnderWarranty,
-      technicianNotes: serviceForm.diagnosisReport || "Routine service / repair",
+      technicianNotes: serviceForm.diagnosisReport.trim() || "No notes provided",
       partsReplaced: serviceForm.partsReplaced
         ? serviceForm.partsReplaced.split(",").map((p) => p.trim())
         : [],
@@ -314,7 +331,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       serviceProvider: "",
       serviceType: "repair",
       cost: 0,
-      coveredUnderWarranty: true,
+      coveredUnderWarranty: false,
       diagnosisReport: "",
       partsReplaced: "",
     });
@@ -767,6 +784,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       </div>
                     </div>
 
+                    {docUploadError && (
+                      <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-800">{docUploadError}</div>
+                    )}
+
                     {docFileName && (
                       <div className="text-[11px] text-emerald-800 font-medium flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -776,7 +797,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                     <div className="flex justify-end gap-2 pt-1">
                       <button
-                        onClick={() => setIsUploadingDoc(false)}
+                        onClick={() => { setIsUploadingDoc(false); setDocUploadError(null); }}
                         className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-800"
                       >
                         Cancel

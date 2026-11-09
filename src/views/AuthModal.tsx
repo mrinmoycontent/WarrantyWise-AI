@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from "react";
-import { X, ShieldCheck, User, Mail, CheckCircle2, LogIn, LogOut, Cloud } from "lucide-react";
+import { X, ShieldCheck, User, Mail, CheckCircle2, LogIn, LogOut } from "lucide-react";
 import { signInWithGoogle, signOutUser, auth } from "../services/firebase.ts";
 import { saveUserProfile } from "../services/storageService.ts";
 import type { UserProfile } from "../types/warranty.ts";
@@ -39,8 +39,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         displayName: fbUser.displayName || "Google User",
         email: fbUser.email || "user@warrantywise.app",
         createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
-        consentAiProcessing: true,
-        emailNotifications: true,
+        consentAiProcessing: currentUser.consentAiProcessing,
+        emailNotifications: currentUser.emailNotifications,
         expiryAlertThresholdDays: 45,
       };
       saveUserProfile(updated);
@@ -63,7 +63,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         displayName: "Guest Consumer",
         email: "guest@warrantywise.local",
         createdAt: new Date().toISOString(),
-        consentAiProcessing: true,
+        consentAiProcessing: false,
         emailNotifications: false,
         expiryAlertThresholdDays: 45,
       };
@@ -101,7 +101,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
             <div>
               <h2 className="font-bold text-slate-900 text-sm">WarrantyWise Account</h2>
-              <div className="text-[11px] text-slate-500">Firebase Authentication & Cloud Firestore</div>
+              <div className="text-[11px] text-slate-500">Account access</div>
             </div>
           </div>
 
@@ -116,20 +116,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {/* Cloud Status Card */}
-        <div className="p-3.5 bg-emerald-50/80 border border-emerald-200 rounded-xl text-xs flex items-start gap-2.5">
-          <Cloud className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <div className="font-bold text-emerald-950 flex items-center gap-2">
-              <span>Firebase Cloud Active</span>
-              <span className="text-[10px] bg-emerald-200/80 text-emerald-900 px-2 py-0.2 rounded-full font-mono">
-                project-bee60241
-              </span>
-            </div>
-            <div className="text-emerald-800 text-[11px] leading-relaxed">
-              Your product records, warranty policies, and claims are securely isolated and persisted in Cloud Firestore.
-            </div>
-          </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
+          <div className="font-semibold text-slate-800">Your personal warranty workspace</div>
+          <p className="mt-1 leading-relaxed">
+            Sign in to keep your products, documents and claim records associated with your account.
+          </p>
         </div>
 
         {/* Firebase Google Auth Action */}
@@ -172,7 +163,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <span>{loading ? "Authenticating..." : "Sign in with Google"}</span>
               </button>
               <div className="text-center text-[11px] text-slate-400">
-                Official Google login backed by Firebase Authentication
+                Secure sign-in with your Google account
               </div>
             </div>
           )}
@@ -180,7 +171,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Manual Profile Adjustments */}
         <form onSubmit={handleSubmit} className="space-y-3 pt-3 border-t border-slate-100 text-xs">
-          <div className="font-bold text-slate-800">Local Profile Preferences:</div>
+          <div className="font-bold text-slate-800">Profile details:</div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Display Name</label>
             <div className="relative">

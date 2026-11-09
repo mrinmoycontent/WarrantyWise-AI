@@ -6,10 +6,9 @@
 import {
   ref,
   uploadBytesResumable,
-  getDownloadURL,
   deleteObject,
 } from "firebase/storage";
-import { storage } from "./firebase.ts";
+import { storage, auth } from "./firebase.ts";
 
 export interface FileValidationResult {
   valid: boolean;
@@ -19,147 +18,105 @@ export interface FileValidationResult {
 const ALLOWED_MIME_TYPES = [
   "application/pdf",
   "image/jpeg",
-  "image/jpg",
   "image/png",
   "image/webp",
 ];
 
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB limit
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 
 export function validateDocumentFile(file: File): FileValidationResult {
-  if (!file) {
-    return { valid: false, error: "No file was selected." };
+  if (!file) return { valid: false, error: "No file was selected." };
+
+  const extensionAllowed = /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
+  const mimeAllowed = !file.type || ALLOWED_MIME_TYPES.includes(file.type.toLowerCase());
+  if (!mimeAllowed || !extensionAllowed) {
+    return { valid: false, error: "Allowed formats: PDF, JPG, JPEG, PNG and WEBP." };
   }
-
-  const isTypeAllowed =
-    ALLOWED_MIME_TYPES.includes(file.type.toLowerCase()) ||
-    /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
-
-  if (!isTypeAllowed) {
-    return {
-      valid: false,
-      error: "Invalid file format. Allowed formats are PDF, JPG, JPEG, PNG, and WEBP.",
-    };
+  if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
+    return { valid: false, error: "The file must be smaller than 10 MB." };
   }
-
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    return {
-      valid: false,
-      error: `File size exceeds 10MB limit (${(file.size / (1024 * 1024)).toFixed(1)}MB). Please upload a smaller file.`,
-    };
-  }
-
   return { valid: true };
 }
 
-export interface UploadResult {
-  downloadUrl: string;
-  storagePath: string;
-  isCloudStorage: boolean;
-  note?: string;
+function getSafeMimeType(file: File): string {
+  const supplied = (file.type || "").toLowerCase();
+  if (ALLOWED_MIME_TYPES.includes(supplied)) return supplied;
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const byExtension: Record<string, string> = {
+    pdf: "application/pdf",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+  };
+  const inferred = extension ? byExtension[extension] : undefined;
+  if (!inferred) throw new Error("The file type could not be verified.");
+  return inferred;
 }
 
-/**
- * Uploads a document to Firebase Storage under users/{userId}/documents/{docId}_{sanitizedFileName}
- * Gracefully handles permissions / unprovisioned storage bucket with a local preview fallback.
- */
+export interface UploadResult {
+  storagePath: string;
+  isCloudStorage: true;
+}
+
 export async function uploadDocumentToStorage(
   userId: string,
   file: File,
   docId: string = `doc_${Date.now()}`,
   onProgress?: (progressPercent: number) => void
 ): Promise<UploadResult> {
-  const validation = validateDocumentFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error || "File validation failed.");
+  if (!auth.currentUser || auth.currentUser.uid !== userId) {
+    throw new Error("Sign in to your own account before uploading a private document.");
   }
+
+  const validation = validateDocumentFile(file);
+  if (!validation.valid) throw new Error(validation.error || "File validation failed.");
 
   const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `users/${userId}/documents/${docId}_${sanitizedName}`;
   const fileRef = ref(storage, storagePath);
+  const safeMimeType = getSafeMimeType(file);
+  const uploadTask = uploadBytesResumable(fileRef, file, {
+    contentType: safeMimeType,
+    customMetadata: { originalName: file.name, uploadedBy: userId, docId },
+  });
 
-  try {
-    const uploadTask = uploadBytesResumable(fileRef, file, {
-      contentType: file.type || "application/octet-stream",
-      customMetadata: {
-        originalName: file.name,
-        uploadedBy: userId,
-        docId,
+  const uploadResult = await new Promise<UploadResult>((resolve, reject) => {
+    let settled = false;
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      uploadTask.cancel();
+      reject(new Error("Document upload timed out. The file was not saved to cloud storage."));
+    }, 30000);
+
+    uploadTask.on(
+      "state_changed",
+      (snapshot) => {
+        const progress = snapshot.totalBytes > 0
+          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
+          : 0;
+        onProgress?.(progress);
       },
-    });
-
-    const uploadPromise = new Promise<UploadResult>((resolve, reject) => {
-      uploadTask.on(
-        "state_changed",
-        (snapshot) => {
-          const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-          if (onProgress) {
-            onProgress(Math.round(progress));
-          }
-        },
-        (error) => {
-          console.warn("Firebase Storage upload task error:", error);
-          reject(error);
-        },
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-            resolve({
-              downloadUrl,
-              storagePath,
-              isCloudStorage: true,
-            });
-          } catch (urlErr) {
-            reject(urlErr);
-          }
-        }
-      );
-    });
-
-    // 6-second race to catch unactivated bucket / network hang
-    const timeoutPromise = new Promise<UploadResult>((_, reject) => {
-      setTimeout(() => {
-        try {
-          uploadTask.cancel();
-        } catch {}
-        reject(new Error("Storage bucket not active or timed out."));
-      }, 6000);
-    });
-
-    return await Promise.race([uploadPromise, timeoutPromise]);
-  } catch (error: unknown) {
-    console.warn(
-      "Firebase Storage bucket direct upload notice (Storage bucket activation in console may be required):",
-      error
+      (error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        reject(new Error("Cloud document upload failed. Check that document storage is enabled and try again."));
+      },
+      async () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        resolve({ storagePath, isCloudStorage: true });
+      }
     );
+  });
 
-    // Provide local data URL fallback so user is never blocked
-    const fallbackUrl = await new Promise<string>((res) => {
-      const reader = new FileReader();
-      reader.onload = () => res(reader.result as string);
-      reader.readAsDataURL(file);
-    });
-
-    return {
-      downloadUrl: fallbackUrl,
-      storagePath,
-      isCloudStorage: false,
-      note: "Stored via secure local session. Enable Firebase Storage in the Firebase console for long-term cloud bucket hosting.",
-    };
-  }
+  return uploadResult;
 }
 
-/**
- * Removes a file from Firebase Storage
- */
 export async function deleteDocumentFromStorage(storagePath: string): Promise<void> {
-  if (!storagePath || storagePath.startsWith("data:") || storagePath.startsWith("blob:")) {
-    return;
-  }
-  try {
-    const fileRef = ref(storage, storagePath);
-    await deleteObject(fileRef);
-  } catch (err) {
-    console.warn("Failed to delete object from Firebase Storage:", err);
-  }
+  if (!storagePath) return;
+  await deleteObject(ref(storage, storagePath));
 }

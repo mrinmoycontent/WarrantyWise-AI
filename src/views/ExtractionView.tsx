@@ -32,11 +32,11 @@ import {
   saveDocumentAsync,
   computeProductStatus,
   isDuplicateProduct,
+  isDemoModeActive,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
-import { testSampleDocuments } from "../data/seedData.ts";
 import type {
   DocumentExtractionResult,
   ProductItem,
@@ -84,7 +84,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   const [editableWarranty, setEditableWarranty] = useState({
     provider: "",
     type: "manufacturer" as "manufacturer" | "extended" | "retailer" | "commercial",
-    duration_months: 12,
+    duration_months: 0,
     start_date: "",
     end_date: "",
     parts_coverage: "",
@@ -103,12 +103,22 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setSavedSuccess(false);
     setFile(selectedFile);
     setFileName(selectedFile.name);
-
+    // A new document starts with a clean extraction form. Never carry warranty
+    // details from the previously scanned product into this document.
+    setEditableProduct({
+      name: "", brand: "", model: "", serial_number: "", category: "",
+      price: 0, currency: "INR", purchase_date: "", retailer: "", invoice_number: "",
+    });
+    setEditableWarranty({
+      provider: "", type: "manufacturer", duration_months: 0, start_date: "", end_date: "",
+      parts_coverage: "", labour_coverage: "", exclusions: [], conditions: [], claim_procedure: "",
+    });
     const reader = new FileReader();
     reader.onload = (e) => {
       const result = e.target?.result as string;
       setFilePreview(result);
     };
+    reader.onerror = () => setError("Could not read this file. Please choose it again.");
     reader.readAsDataURL(selectedFile);
   };
 
@@ -120,8 +130,13 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   };
 
   const runExtraction = async (base64Content?: string, name?: string) => {
+    if (!user.consentAiProcessing) {
+      setError("AI processing is disabled. Enable it in Settings & Privacy before scanning a document.");
+      return;
+    }
     const dataToProcess = base64Content || filePreview;
     const activeFileName = name || fileName || "document.jpg";
+    const activeMimeType = file?.type || (/\.pdf$/i.test(activeFileName) ? "application/pdf" : /\.png$/i.test(activeFileName) ? "image/png" : /\.webp$/i.test(activeFileName) ? "image/webp" : "image/jpeg");
 
     if (!dataToProcess) {
       setError("Please select or drop a document image or PDF first.");
@@ -139,7 +154,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       setProcessingStep("Invoking Gemini 3.8 Flash multimodal legal parser...");
       const result = await extractDocumentApi(
         dataToProcess,
-        file?.type || "image/jpeg",
+        activeMimeType,
         activeFileName
       );
 
@@ -151,41 +166,49 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       // Populate editable fields
       const detectedCurrency = result.purchase?.currency ? result.purchase.currency.toUpperCase().trim() : "INR";
       setEditableProduct({
-        name: result.product.name || "Unknown Product",
-        brand: result.product.brand || "Unknown Brand",
+        name: result.product.name || "",
+        brand: result.product.brand || "",
         model: result.product.model || "",
         serial_number: result.product.serial_number || "",
-        category: result.product.category || "Consumer Electronics",
-        price: result.purchase.price || 0,
+        category: result.product.category || "",
+        price: result.purchase.price ?? 0,
         currency: detectedCurrency,
-        purchase_date: result.purchase.purchase_date || new Date().toISOString().split("T")[0],
-        retailer: result.purchase.retailer_name || "Retailer",
+        purchase_date: result.purchase.purchase_date || "",
+        retailer: result.purchase.retailer_name || "",
         invoice_number: result.purchase.invoice_number || "",
       });
 
-      // Calculate end date if not provided
-      let computedEndDate = result.warranty.end_date || "";
-      if (!computedEndDate && result.purchase.purchase_date && result.warranty.duration_months) {
+      // A purchase invoice is not a warranty policy. Do not turn purchase date
+      // into warranty start date or add a default 12-month coverage period.
+      const isPolicyDocument = ["warranty_card", "warranty_booklet", "extended_contract"].includes(result.document_type);
+      let computedEndDate = isPolicyDocument ? (result.warranty.end_date || "") : "";
+      if (
+        isPolicyDocument && !computedEndDate && result.warranty.start_date &&
+        Number(result.warranty.duration_months) > 0
+      ) {
         try {
-          const d = new Date(result.purchase.purchase_date);
+          const d = new Date(result.warranty.start_date);
           d.setMonth(d.getMonth() + Number(result.warranty.duration_months));
           computedEndDate = d.toISOString().split("T")[0];
-        } catch (e) {
+        } catch {
           computedEndDate = "";
         }
       }
 
-      setEditableWarranty({
-        provider: result.warranty.provider || result.product.brand || "Manufacturer",
-        type: (result.warranty.type as "manufacturer") || "manufacturer",
-        duration_months: result.warranty.duration_months || 12,
-        start_date: result.warranty.start_date || result.purchase.purchase_date || "",
+      setEditableWarranty(isPolicyDocument ? {
+        provider: result.warranty.provider || "",
+        type: (result.warranty.type as "manufacturer" | "extended" | "retailer" | "commercial") || "manufacturer",
+        duration_months: Number(result.warranty.duration_months) || 0,
+        start_date: result.warranty.start_date || "",
         end_date: computedEndDate,
-        parts_coverage: result.warranty.parts_coverage || "Full manufacturing parts",
-        labour_coverage: result.warranty.labour_coverage || "Full authorized labor",
+        parts_coverage: result.warranty.parts_coverage || "",
+        labour_coverage: result.warranty.labour_coverage || "",
         exclusions: result.warranty.exclusions || [],
         conditions: result.warranty.conditions || [],
-        claim_procedure: result.warranty.claim_procedure || "Contact authorized manufacturer support",
+        claim_procedure: result.warranty.claim_procedure || "",
+      } : {
+        provider: "", type: "manufacturer", duration_months: 0, start_date: "", end_date: "",
+        parts_coverage: "", labour_coverage: "", exclusions: [], conditions: [], claim_procedure: "",
       });
     } catch (err: unknown) {
       console.error("Extraction error:", err);
@@ -197,14 +220,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     }
   };
 
-  const handleLoadSample = (sample: typeof testSampleDocuments[0]) => {
-    // Generate a clean mock data url
-    const svgMock = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="%23f8fafc"/><text x="30" y="50" font-family="sans-serif" font-size="18" font-weight="bold" fill="%230f172a">${sample.brand} Official Invoice</text><text x="30" y="90" font-family="sans-serif" font-size="13" fill="%23475569">Item: ${sample.title}</text><text x="30" y="120" font-family="sans-serif" font-size="13" fill="%23475569">Retailer: ${sample.retailer}</text><text x="30" y="150" font-family="sans-serif" font-size="13" fill="%232563eb">Valid 24-Month Manufacturer Warranty</text></svg>`;
 
-    setFilePreview(svgMock);
-    setFileName(sample.fileName);
-    runExtraction(svgMock, sample.fileName);
-  };
 
   const handleSaveVerifiedProduct = async () => {
     if (!editableProduct.name) {
@@ -216,20 +232,28 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setError(null);
 
     try {
+      if (file && !isDemoModeActive() && (!user.id || user.id === "usr_guest")) {
+        throw new Error("Sign in with Google before saving an uploaded document to your private account.");
+      }
       const productId = `prod_${Date.now()}`;
       const warrantyId = `warr_${Date.now()}`;
       const docId = `doc_${Date.now()}`;
+      const hasWarrantyDetails = Boolean(
+        editableWarranty.provider.trim() ||
+        editableWarranty.duration_months > 0 ||
+        editableWarranty.start_date ||
+        editableWarranty.end_date ||
+        editableWarranty.parts_coverage.trim() ||
+        editableWarranty.labour_coverage.trim() ||
+        editableWarranty.exclusions.length ||
+        editableWarranty.conditions.length ||
+        editableWarranty.claim_procedure.trim()
+      );
 
-      let downloadUrl = "";
       let storagePath = "";
-      if (file && user.id) {
-        try {
-          const uploadRes = await uploadDocumentToStorage(user.id, file, docId);
-          downloadUrl = uploadRes.downloadUrl;
-          storagePath = uploadRes.storagePath;
-        } catch (storageErr) {
-          console.warn("Storage upload notice:", storageErr);
-        }
+      if (file && user.id && !isDemoModeActive()) {
+        const uploadRes = await uploadDocumentToStorage(user.id, file, docId);
+        storagePath = uploadRes.storagePath;
       }
 
       const newProduct: ProductItem = {
@@ -248,17 +272,17 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status: "active", // dynamically computed below
-        warrantyId: warrantyId,
+        warrantyId: hasWarrantyDetails ? warrantyId : undefined,
         documentIds: [docId],
       };
 
-      const newWarranty: WarrantyRecord = {
+      const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
         id: warrantyId,
         productId: productId,
         userId: user.id,
-        provider: editableWarranty.provider || editableProduct.brand,
+        provider: editableWarranty.provider.trim(),
         warrantyType: editableWarranty.type,
-        durationMonths: Number(editableWarranty.duration_months) || 12,
+        durationMonths: Number(editableWarranty.duration_months) || 0,
         startDate: editableWarranty.start_date || "",
         endDate: editableWarranty.end_date || "",
         partsCoverage: editableWarranty.parts_coverage,
@@ -266,7 +290,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         exclusions: editableWarranty.exclusions,
         conditions: editableWarranty.conditions,
         claimProcedure: editableWarranty.claim_procedure,
-        requiredDocuments: extraction?.warranty.required_documents || ["Original purchase receipt"],
+        requiredDocuments: extraction?.warranty.required_documents || [],
         serviceContacts: {
           phone: extraction?.warranty.service_contacts?.phone || undefined,
           email: extraction?.warranty.service_contacts?.email || undefined,
@@ -275,9 +299,9 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         },
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      };
+      } : null;
 
-      const finalProduct = computeProductStatus(newProduct, [newWarranty]);
+      const finalProduct = computeProductStatus(newProduct, newWarranty ? [newWarranty] : []);
 
       const newDocument: UploadedDocument = {
         id: docId,
@@ -286,16 +310,15 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         fileName: fileName || "Invoice.jpg",
         fileSize: file?.size || 250000,
         mimeType: file?.type || "image/jpeg",
-        fileDataUrl: filePreview || "",
+        fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
         storagePath: storagePath || undefined,
-        downloadUrl: downloadUrl || undefined,
         documentType: extraction?.document_type || "invoice",
         uploadedAt: new Date().toISOString(),
         extractionResult: extraction || undefined,
         verifiedByUser: true,
       };
 
-      await saveWarrantyAsync(newWarranty);
+      if (newWarranty) await saveWarrantyAsync(newWarranty);
       await saveProductAsync(finalProduct);
       await saveDocumentAsync(newDocument);
 
@@ -327,32 +350,12 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
           Document Extraction Engine
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl leading-relaxed">
-          Upload any invoice, warranty card, receipt, or service document. Gemini 3.8 Flash extracts structured product identity, purchase proofs, warranty periods, and explicit exclusion clauses with field-level confidence.
+          Upload an invoice for purchase details or a separate warranty document for coverage terms. Missing information remains blank until verified.
         </p>
       </div>
 
-      {/* 1-Click Instant Sample Test Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-            <span>Try Instant Demo Invoices (1-Click Multimodal Test)</span>
-          </span>
-          <span className="text-[11px] text-slate-400">No upload required</span>
-        </div>
-        <div className="grid sm:grid-cols-3 gap-2.5">
-          {testSampleDocuments.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => handleLoadSample(s)}
-              disabled={isProcessing}
-              className="p-2.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left transition-all cursor-pointer disabled:opacity-50"
-            >
-              <div className="text-xs font-bold text-slate-800 truncate">{s.brand}</div>
-              <div className="text-[11px] text-slate-500 truncate">{s.title}</div>
-            </button>
-          ))}
-        </div>
+      <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-xs text-blue-900">
+        <strong>Important:</strong> Upload the original invoice for purchase details. Upload a separate warranty card or booklet for coverage terms and exclusions. An invoice alone does not establish warranty duration or exclusions.
       </div>
 
       {/* Upload & Dropzone Area */}
@@ -433,7 +436,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             <p className="text-xs text-blue-600 font-mono mt-1">{processingStep}</p>
           </div>
           <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            Parsing invoice metadata, cross-referencing brand serial rules, and isolating exclusion clauses...
+            Reading the supplied document and checking extracted fields against visible evidence...
           </p>
         </div>
       )}
@@ -453,10 +456,10 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
             <div>
               <h3 className="text-base font-bold text-emerald-950">
-                Product & Warranty Successfully Verified & Saved!
+                Product record saved successfully.
               </h3>
               <p className="text-xs text-emerald-700 mt-0.5">
-                The product is now active in your registry. You can inspect its clauses or file a claim with the Copilot anytime.
+                Your product details and uploaded document metadata have been saved. Warranty coverage is recorded only when supported by an uploaded warranty document or details you explicitly entered.
               </p>
             </div>
           </div>
@@ -523,6 +526,12 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
               </button>
             </div>
           </div>
+
+          {(extraction.document_type === "invoice" || extraction.document_type === "receipt") && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+              <strong>Purchase document detected.</strong> This document can establish purchase details. Warranty duration, coverage and exclusions are left blank unless they are explicitly printed and supported by the document. Upload the actual warranty card or booklet to extract policy terms.
+            </div>
+          )}
 
           {/* Verification Warnings & Low Confidence Notice */}
           {extraction.verification_required && extraction.verification_required.length > 0 && (
@@ -708,7 +717,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                       onChange={(e) =>
                         setEditableWarranty({
                           ...editableWarranty,
-                          duration_months: parseInt(e.target.value) || 12,
+                          duration_months: e.target.value === "" ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0),
                         })
                       }
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"

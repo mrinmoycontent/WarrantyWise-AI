@@ -223,7 +223,7 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                     <span>Special Coverage Clauses</span>
                   </div>
                   <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                    {warranty.specialCoverage || "Standard statutory consumer warranty rights applied."}
+                    {warranty.specialCoverage || "No special coverage details were provided in the uploaded warranty information."}
                   </p>
                   <div className="text-[11px] text-slate-400">
                     Includes express return authorization policies or battery retention guarantees.
@@ -265,7 +265,7 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
               <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
                 <h3 className="text-base font-bold text-slate-900">Official Claim Procedure & Contacts</h3>
                 <p className="text-xs text-slate-700 leading-relaxed">
-                  {warranty.claimProcedure || "Contact support or submit an online RMA request through the official manufacturer portal."}
+                  {warranty.claimProcedure || "Check the warranty provider’s official support channel for the applicable claim procedure."}
                 </p>
 
                 {warranty.serviceContacts && (

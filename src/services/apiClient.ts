@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { auth } from "./firebase.ts";
 import type {
   DocumentExtractionResult,
   ClaimCopilotAnalysis,
@@ -10,6 +11,18 @@ import type {
   WarrantyRecord,
   ServiceRecord,
 } from "../types/warranty.ts";
+
+async function authenticatedJsonHeaders(): Promise<Record<string, string>> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error("Please sign in before using document scanning or Claim Copilot.");
+  }
+  const idToken = await currentUser.getIdToken();
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${idToken}`,
+  };
+}
 
 export interface HealthResponse {
   status: string;
@@ -41,11 +54,10 @@ export async function extractDocumentApi(
   mimeType: string,
   fileName?: string
 ): Promise<DocumentExtractionResult> {
+  const headers = await authenticatedJsonHeaders();
   const res = await fetch("/api/extract-document", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers,
     body: JSON.stringify({
       documentBase64,
       mimeType,
@@ -78,11 +90,10 @@ export interface ClaimCopilotPayload {
 export async function runClaimCopilotApi(
   payload: ClaimCopilotPayload
 ): Promise<ClaimCopilotAnalysis> {
+  const headers = await authenticatedJsonHeaders();
   const res = await fetch("/api/claim-copilot", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers,
     body: JSON.stringify(payload),
   });
 
@@ -104,11 +115,10 @@ export async function chatCopilotApi(
     history: Array<{ role: "user" | "assistant"; content: string }>;
   }
 ): Promise<{ reply: string }> {
+  const headers = await authenticatedJsonHeaders();
   const res = await fetch("/api/chat-copilot", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers,
     body: JSON.stringify({ message, context }),
   });
 

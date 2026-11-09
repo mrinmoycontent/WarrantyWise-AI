@@ -4,8 +4,9 @@
  */
 
 import React, { useState } from "react";
-import { Wrench, Plus, CheckCircle2, DollarSign, Calendar, FileText, X } from "lucide-react";
-import { saveServiceRecord } from "../services/storageService.ts";
+import { Wrench, Plus, CheckCircle2, X } from "lucide-react";
+import { saveServiceRecordAsync } from "../services/storageService.ts";
+import { formatCurrencyAmount } from "../utils/currencies.ts";
 import type { ServiceRecord, ProductItem } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
@@ -27,37 +28,39 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
   const [serviceType, setServiceType] = useState<ServiceRecord["serviceType"]>("repair");
   const [partsReplacedText, setPartsReplacedText] = useState("");
   const [cost, setCost] = useState(0);
-  const [coveredUnderWarranty, setCoveredUnderWarranty] = useState(true);
+  const [coveredUnderWarranty, setCoveredUnderWarranty] = useState(false);
   const [technicianNotes, setTechnicianNotes] = useState("");
   const [workOrderNumber, setWorkOrderNumber] = useState("");
 
   const getProduct = (prodId: string) => products.find((p) => p.id === prodId);
 
-  const handleAddService = (e: React.FormEvent) => {
+  const handleAddService = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!serviceProvider.trim()) return;
+    const selectedProduct = getProduct(productId);
+    if (!selectedProduct || !serviceProvider.trim()) return;
 
     const newRecord: ServiceRecord = {
       id: `serv_${Date.now()}`,
       productId,
-      userId: "usr_demo_8821",
+      userId: selectedProduct.userId,
       serviceDate,
       serviceProvider,
       serviceType,
       partsReplaced: partsReplacedText.split(",").map((s) => s.trim()).filter(Boolean),
       cost: Number(cost) || 0,
-      currency: "USD",
+      currency: selectedProduct.currency || "INR",
       coveredUnderWarranty,
       technicianNotes,
       invoiceOrWorkOrderNumber: workOrderNumber,
       createdAt: new Date().toISOString(),
     };
 
-    saveServiceRecord(newRecord);
+    await saveServiceRecordAsync(newRecord);
     setModalOpen(false);
     // Reset form
     setServiceProvider("");
     setTechnicianNotes("");
+    setCoveredUnderWarranty(false);
   };
 
   return (
@@ -78,6 +81,7 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
 
         <button
           onClick={() => setModalOpen(true)}
+          disabled={products.length === 0}
           className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -138,7 +142,7 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
                           : "bg-slate-100 text-slate-700"
                       }`}
                     >
-                      {rec.coveredUnderWarranty ? "Covered Under Warranty ($0)" : `Out-of-Pocket: $${rec.cost}`}
+                      {rec.coveredUnderWarranty ? "Marked as covered (confirm with provider)" : `Out-of-pocket: ${formatCurrencyAmount(rec.cost, rec.currency)}`}
                     </span>
                     {rec.invoiceOrWorkOrderNumber && (
                       <span className="font-mono text-slate-400">
