@@ -1,0 +1,272 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from "react";
+import { Sidebar, NavView } from "./components/Sidebar.tsx";
+import { MobileNav } from "./components/MobileNav.tsx";
+import { Header } from "./components/Header.tsx";
+import { LandingView } from "./views/LandingView.tsx";
+import { DashboardView } from "./views/DashboardView.tsx";
+import { ProductsView } from "./views/ProductsView.tsx";
+import { AddProductView } from "./views/AddProductView.tsx";
+import { ExtractionView } from "./views/ExtractionView.tsx";
+import { ClaimCopilotView } from "./views/ClaimCopilotView.tsx";
+import { WarrantyIntelView } from "./views/WarrantyIntelView.tsx";
+import { ClaimHistoryView } from "./views/ClaimHistoryView.tsx";
+import { ServiceHistoryView } from "./views/ServiceHistoryView.tsx";
+import { NotificationsView } from "./views/NotificationsView.tsx";
+import { SettingsView } from "./views/SettingsView.tsx";
+import { AuthModal } from "./views/AuthModal.tsx";
+import {
+  getUserProfile,
+  getProducts,
+  getWarranties,
+  getClaims,
+  getDocuments,
+  getServiceHistory,
+  getNotifications,
+  subscribeToStore,
+  isDemoModeActive,
+  setDemoMode,
+} from "./services/storageService.ts";
+import { checkServerHealth } from "./services/apiClient.ts";
+import type {
+  ProductItem,
+  WarrantyRecord,
+  ClaimRecord,
+  UploadedDocument,
+  ServiceRecord,
+  NotificationRecord,
+  UserProfile,
+} from "./types/warranty.ts";
+import { AlertCircle, PowerOff } from "lucide-react";
+import { AuthProvider, useAuth } from "./context/AuthContext.tsx";
+
+function AppContent() {
+  const { user: authUser } = useAuth();
+  const [currentView, setCurrentView] = useState<NavView>("dashboard");
+  const [user, setUser] = useState<UserProfile>(authUser || getUserProfile());
+  const [products, setProducts] = useState<ProductItem[]>(getProducts());
+  const [warranties, setWarranties] = useState<WarrantyRecord[]>(getWarranties());
+  const [claims, setClaims] = useState<ClaimRecord[]>(getClaims());
+  const [documents, setDocuments] = useState<UploadedDocument[]>(getDocuments());
+  const [services, setServices] = useState<ServiceRecord[]>(getServiceHistory());
+  const [notifications, setNotifications] = useState<NotificationRecord[]>(getNotifications());
+  const [selectedProductForClaim, setSelectedProductForClaim] = useState<ProductItem | undefined>();
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [geminiReady, setGeminiReady] = useState(true);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(isDemoModeActive());
+
+  // Sync user when auth state updates
+  useEffect(() => {
+    if (authUser) {
+      setUser(authUser);
+    }
+  }, [authUser]);
+
+  // Sync state from storage service
+  const refreshState = () => {
+    setUser(getUserProfile());
+    setProducts(getProducts());
+    setWarranties(getWarranties());
+    setClaims(getClaims());
+    setDocuments(getDocuments());
+    setServices(getServiceHistory());
+    setNotifications(getNotifications());
+    setIsDemoMode(isDemoModeActive());
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeToStore(refreshState);
+    checkServerHealth().then((h) => {
+      setGeminiReady(h.geminiConfigured);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
+  const handleSelectProduct = (prod: ProductItem) => {
+    setSelectedProductForClaim(prod);
+  };
+
+  const handleProductCreated = (prod: ProductItem) => {
+    refreshState();
+    setSelectedProductForClaim(prod);
+  };
+
+  const handleToggleDemoMode = (active: boolean) => {
+    setDemoMode(active);
+    setIsDemoMode(active);
+    refreshState();
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 font-sans">
+      {/* Desktop Sidebar */}
+      <Sidebar
+        currentView={currentView}
+        onNavigate={setCurrentView}
+        unreadCount={unreadNotificationsCount}
+        user={user}
+        onOpenAuth={() => setIsAuthOpen(true)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {/* DEMO MODE PRESENTATION BANNER (Requirement 7) */}
+        {isDemoMode && (
+          <div className="bg-amber-500 text-amber-950 px-4 py-2 text-xs font-semibold flex items-center justify-between shrink-0 shadow-xs z-30">
+            <div className="flex items-center gap-2">
+              <span className="text-base">🎭</span>
+              <span>
+                <strong>Demo Presentation Mode Active:</strong> Showing presentation sample records with varied warranty statuses. Real user records are isolated and safe.
+              </span>
+            </div>
+            <button
+              onClick={() => handleToggleDemoMode(false)}
+              className="px-3 py-1 bg-amber-950 text-amber-100 hover:bg-black rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+            >
+              <PowerOff className="w-3.5 h-3.5" />
+              <span>Exit Demo Mode</span>
+            </button>
+          </div>
+        )}
+
+        {/* Desktop Header */}
+        <Header
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          unreadCount={unreadNotificationsCount}
+          user={user}
+          geminiReady={geminiReady}
+          isDemoMode={isDemoMode}
+          onToggleDemoMode={handleToggleDemoMode}
+          onOpenAuth={() => setIsAuthOpen(true)}
+        />
+
+        {/* Mobile Top Navigation */}
+        <MobileNav
+          currentView={currentView}
+          onNavigate={setCurrentView}
+          unreadCount={unreadNotificationsCount}
+          user={user}
+          onOpenAuth={() => setIsAuthOpen(true)}
+        />
+
+        {/* Scrollable View Container */}
+        <main className="flex-1 overflow-y-auto pb-20 lg:pb-8">
+          {currentView === "landing" && (
+            <LandingView onNavigate={setCurrentView} />
+          )}
+
+          {currentView === "dashboard" && (
+            <DashboardView
+              products={products}
+              warranties={warranties}
+              claims={claims}
+              notifications={notifications}
+              user={user}
+              onNavigate={setCurrentView}
+              onSelectProduct={handleSelectProduct}
+            />
+          )}
+
+          {currentView === "products" && (
+            <ProductsView
+              products={products}
+              warranties={warranties}
+              documents={documents}
+              claims={claims}
+              services={services}
+              onNavigate={setCurrentView}
+              onSelectProductForClaim={handleSelectProduct}
+            />
+          )}
+
+          {currentView === "add-product" && (
+            <AddProductView
+              user={user}
+              onNavigate={setCurrentView}
+              onProductCreated={handleProductCreated}
+            />
+          )}
+
+          {currentView === "extraction" && (
+            <ExtractionView
+              user={user}
+              onNavigate={setCurrentView}
+              onProductCreated={handleProductCreated}
+            />
+          )}
+
+          {currentView === "claim-copilot" && (
+            <ClaimCopilotView
+              products={products}
+              warranties={warranties}
+              selectedProduct={selectedProductForClaim}
+              user={user}
+              onNavigate={setCurrentView}
+            />
+          )}
+
+          {currentView === "warranty-intelligence" && (
+            <WarrantyIntelView
+              products={products}
+              warranties={warranties}
+              onNavigate={setCurrentView}
+              onSelectProductForClaim={handleSelectProduct}
+            />
+          )}
+
+          {currentView === "claim-history" && (
+            <ClaimHistoryView
+              claims={claims}
+              products={products}
+              onNavigate={setCurrentView}
+              onSelectProductForClaim={handleSelectProduct}
+            />
+          )}
+
+          {currentView === "service-history" && (
+            <ServiceHistoryView
+              services={services}
+              products={products}
+              onNavigate={setCurrentView}
+            />
+          )}
+
+          {currentView === "notifications" && (
+            <NotificationsView
+              notifications={notifications}
+              products={products}
+              onNavigate={setCurrentView}
+            />
+          )}
+
+          {currentView === "settings" && (
+            <SettingsView user={user} onNavigate={setCurrentView} />
+          )}
+        </main>
+      </div>
+
+      {/* Authentication & Profile Switcher Modal */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        currentUser={user}
+        onUserUpdated={(updated) => setUser(updated)}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
+  );
+}

@@ -1,0 +1,425 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile with preference settings and authentication identifier",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique user ID matching auth.uid",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Consumer full name",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "Account email address",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Account creation timestamp"
+        },
+        "consentAiProcessing": {
+          "type": "boolean",
+          "description": "Consent for AI legal document parsing"
+        },
+        "emailNotifications": {
+          "type": "boolean",
+          "description": "Enable email alerts for expiring warranties"
+        },
+        "expiryAlertThresholdDays": {
+          "type": "number",
+          "description": "Days before expiry to trigger alert"
+        }
+      },
+      "required": ["id", "displayName", "email", "createdAt"]
+    },
+    "ProductItem": {
+      "title": "ProductItem",
+      "description": "Consumer hardware product tracked in vault",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique product ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user identifier",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Product display name",
+          "maxLength": 200
+        },
+        "brand": {
+          "type": "string",
+          "description": "Product manufacturer / brand",
+          "maxLength": 100
+        },
+        "model": {
+          "type": "string",
+          "description": "Hardware model number",
+          "maxLength": 100
+        },
+        "serialNumber": {
+          "type": "string",
+          "description": "Serial number or IMEI identifier",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Appliance or electronic product category",
+          "maxLength": 100
+        },
+        "purchaseDate": {
+          "type": "string",
+          "description": "Date of acquisition YYYY-MM-DD"
+        },
+        "retailer": {
+          "type": "string",
+          "description": "Merchant or retailer store name",
+          "maxLength": 150
+        },
+        "purchasePrice": {
+          "type": "number",
+          "description": "Purchase transaction amount"
+        },
+        "currency": {
+          "type": "string",
+          "description": "3-letter ISO 4217 currency code",
+          "maxLength": 3
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "description": "Retail invoice or order identifier",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "description": "Calculated warranty status",
+          "enum": ["active", "expiring_soon", "expired", "pending_verification", "unknown"]
+        },
+        "warrantyId": {
+          "type": "string",
+          "description": "Associated warranty policy ID",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Registration timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["id", "userId", "name", "brand", "purchasePrice", "currency", "status", "createdAt"]
+    },
+    "WarrantyRecord": {
+      "title": "WarrantyRecord",
+      "description": "Contractual warranty terms, duration, and coverage details",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique warranty record ID",
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "description": "Associated product ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID",
+          "maxLength": 128
+        },
+        "provider": {
+          "type": "string",
+          "description": "Warranty provider or guarantor name",
+          "maxLength": 150
+        },
+        "warrantyType": {
+          "type": "string",
+          "description": "Contractual coverage type",
+          "enum": ["manufacturer", "extended", "seller", "protection_plan", "retailer", "commercial"]
+        },
+        "durationMonths": {
+          "type": "number",
+          "description": "Duration in months"
+        },
+        "startDate": {
+          "type": "string",
+          "description": "Verified commencement date YYYY-MM-DD"
+        },
+        "endDate": {
+          "type": "string",
+          "description": "Verified expiry date YYYY-MM-DD"
+        },
+        "partsCoverage": {
+          "type": "string",
+          "description": "Parts warranty terms",
+          "maxLength": 1000
+        },
+        "labourCoverage": {
+          "type": "string",
+          "description": "Labour warranty terms",
+          "maxLength": 1000
+        },
+        "claimProcedure": {
+          "type": "string",
+          "description": "Step-by-step claim instructions",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Created timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Updated timestamp"
+        }
+      },
+      "required": ["id", "productId", "userId", "provider", "warrantyType", "durationMonths", "createdAt"]
+    },
+    "ClaimRecord": {
+      "title": "ClaimRecord",
+      "description": "Warranty claim evaluation and generated formal claim notice",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique claim ID",
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "description": "Associated product ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Claim subject title",
+          "maxLength": 250
+        },
+        "reportedProblem": {
+          "type": "string",
+          "description": "Consumer description of defect",
+          "maxLength": 3000
+        },
+        "problemDate": {
+          "type": "string",
+          "description": "Date issue began YYYY-MM-DD"
+        },
+        "status": {
+          "type": "string",
+          "description": "Claim status",
+          "enum": ["potentially_covered", "potentially_excluded", "expired", "insufficient_information", "manual_review_required", "draft", "submitted", "in_progress", "approved", "rejected", "appealed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Created timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Updated timestamp"
+        }
+      },
+      "required": ["id", "productId", "userId", "title", "reportedProblem", "status", "createdAt"]
+    },
+    "UploadedDocument": {
+      "title": "UploadedDocument",
+      "description": "Metadata for uploaded purchase receipts and warranty booklets",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document identifier",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID",
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "description": "Linked product ID",
+          "maxLength": 128
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original file name",
+          "maxLength": 255
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "File size in bytes"
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type (image/jpeg, application/pdf, etc.)",
+          "maxLength": 100
+        },
+        "documentType": {
+          "type": "string",
+          "description": "Category of document",
+          "enum": ["invoice", "warranty_card", "warranty_booklet", "service_record", "receipt", "extended_contract", "unknown"]
+        },
+        "uploadedAt": {
+          "type": "string",
+          "description": "Upload timestamp"
+        },
+        "verifiedByUser": {
+          "type": "boolean",
+          "description": "Whether user verified extraction"
+        }
+      },
+      "required": ["id", "userId", "fileName", "fileSize", "mimeType", "documentType", "uploadedAt"]
+    },
+    "ServiceRecord": {
+      "title": "ServiceRecord",
+      "description": "Official repair history or authorized technician maintenance report",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique service record ID",
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "description": "Associated product ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID",
+          "maxLength": 128
+        },
+        "serviceDate": {
+          "type": "string",
+          "description": "Date service was rendered YYYY-MM-DD"
+        },
+        "serviceCenter": {
+          "type": "string",
+          "description": "Authorized repair facility name",
+          "maxLength": 200
+        },
+        "issueReported": {
+          "type": "string",
+          "description": "Problem diagnosed",
+          "maxLength": 1000
+        },
+        "cost": {
+          "type": "number",
+          "description": "Cost paid out of pocket"
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO currency code",
+          "maxLength": 3
+        },
+        "warrantyCovered": {
+          "type": "boolean",
+          "description": "Covered 100% under warranty"
+        },
+        "status": {
+          "type": "string",
+          "description": "Repair status",
+          "enum": ["scheduled", "in_progress", "completed", "disputed"]
+        }
+      },
+      "required": ["id", "productId", "userId", "serviceDate", "serviceCenter", "issueReported", "status"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "In-app alert for expiring warranties or claim updates",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Notification ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Recipient user ID",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "description": "Category of alert",
+          "enum": ["warranty_expiry", "claim_update", "document_verified", "action_required", "security_notice"]
+        },
+        "title": {
+          "type": "string",
+          "description": "Notification header",
+          "maxLength": 200
+        },
+        "message": {
+          "type": "string",
+          "description": "Notification details",
+          "maxLength": 1000
+        },
+        "date": {
+          "type": "string",
+          "description": "Timestamp"
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Read status"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        }
+      },
+      "required": ["id", "userId", "type", "title", "message", "date", "read", "priority"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile with preference settings and consent records"
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": "ProductItem",
+      "description": "Hardware products registered in the user's personal vault"
+    },
+    "/users/{userId}/warranties/{warrantyId}": {
+      "schema": "WarrantyRecord",
+      "description": "Verified warranty policies and duration records for products"
+    },
+    "/users/{userId}/claims/{claimId}": {
+      "schema": "ClaimRecord",
+      "description": "Evidence-grounded consumer claims and diagnosis history"
+    },
+    "/users/{userId}/documents/{documentId}": {
+      "schema": "UploadedDocument",
+      "description": "Invoices, warranty cards, and supporting evidence metadata"
+    },
+    "/users/{userId}/services/{serviceId}": {
+      "schema": "ServiceRecord",
+      "description": "Authorized maintenance and repair service entries"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": "NotificationRecord",
+      "description": "User-specific notifications and warranty expiration alerts"
+    }
+  }
+}

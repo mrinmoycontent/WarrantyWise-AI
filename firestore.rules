@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny all unlisted paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // 2. User Profiles - PII protected, strictly owner-only access
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false; // Blanket user listing forbidden
+
+      allow create: if isValidId(userId) && isOwner(userId)
+        && request.resource.data.id == userId
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 150;
+
+      allow update: if isValidId(userId) && isOwner(userId)
+        && request.resource.data.id == userId;
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // 3. User Products Subcollection
+      match /products/{productId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(productId) && isOwner(userId)
+          && request.resource.data.userId == userId
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 200
+          && request.resource.data.brand is string
+          && request.resource.data.brand.size() <= 100;
+
+        allow update: if isValidId(userId) && isValidId(productId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+      }
+
+      // 4. User Warranties Subcollection
+      match /warranties/{warrantyId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(warrantyId) && isOwner(userId)
+          && request.resource.data.userId == userId
+          && request.resource.data.provider is string
+          && request.resource.data.provider.size() <= 150;
+
+        allow update: if isValidId(userId) && isValidId(warrantyId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(warrantyId) && isOwner(userId);
+      }
+
+      // 5. User Claims Subcollection
+      match /claims/{claimId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(claimId) && isOwner(userId)
+          && request.resource.data.userId == userId
+          && request.resource.data.title is string
+          && request.resource.data.title.size() <= 250;
+
+        allow update: if isValidId(userId) && isValidId(claimId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(claimId) && isOwner(userId);
+      }
+
+      // 6. User Documents Metadata Subcollection
+      match /documents/{documentId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(documentId) && isOwner(userId)
+          && request.resource.data.userId == userId
+          && request.resource.data.fileName is string
+          && request.resource.data.fileName.size() <= 255;
+
+        allow update: if isValidId(userId) && isValidId(documentId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(documentId) && isOwner(userId);
+      }
+
+      // 7. User Service History Subcollection
+      match /services/{serviceId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(serviceId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow update: if isValidId(userId) && isValidId(serviceId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(serviceId) && isOwner(userId);
+      }
+
+      // 8. User Notifications Subcollection
+      match /notifications/{notificationId} {
+        allow read: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow update: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
+          && request.resource.data.userId == userId;
+
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+      }
+    }
+  }
+}

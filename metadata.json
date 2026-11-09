@@ -1,0 +1,6 @@
+{
+  "name": "WarrantyWise AI",
+  "description": "Intelligent consumer warranty & claims copilot with multimodal document extraction and automated evidence-based claim generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,181 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from "react";
+import {
+  Bell,
+  Clock,
+  Sparkles,
+  ShieldAlert,
+  CheckCircle2,
+  CheckCheck,
+  ArrowRight,
+  Filter,
+} from "lucide-react";
+import {
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
+  addNotification,
+} from "../services/storageService.ts";
+import type { NotificationRecord, ProductItem } from "../types/warranty.ts";
+import type { NavView } from "../components/Sidebar.tsx";
+
+interface NotificationsViewProps {
+  notifications: NotificationRecord[];
+  products: ProductItem[];
+  onNavigate: (view: NavView) => void;
+}
+
+export const NotificationsView: React.FC<NotificationsViewProps> = ({
+  notifications,
+  products,
+  onNavigate,
+}) => {
+  const [filter, setFilter] = useState<string>("all");
+
+  const filteredNotifications = notifications.filter((n) => {
+    if (filter === "unread") return !n.read;
+    if (filter === "warranty") return n.type === "warranty_expiry";
+    if (filter === "claims") return n.type === "claim_update";
+    return true;
+  });
+
+  const handleSimulateReminder = () => {
+    const randomProduct = products[0] || { name: "Sample Device", id: "prod_01" };
+    addNotification({
+      id: `notif_${Date.now()}`,
+      userId: "usr_demo_8821",
+      productId: randomProduct.id,
+      type: "warranty_expiry",
+      title: `30-Day Expiration Reminder: ${randomProduct.name}`,
+      message: `Your manufacturer warranty policy will lapse in 30 days. Inspect hardware function now to request warranty service if needed.`,
+      date: new Date().toISOString(),
+      read: false,
+      priority: "urgent",
+      linkTarget: "warranty-intelligence",
+    });
+  };
+
+  const getPriorityStyle = (priority: string) => {
+    switch (priority) {
+      case "urgent":
+        return "border-l-4 border-l-rose-500 bg-rose-50/20";
+      case "high":
+        return "border-l-4 border-l-amber-500 bg-amber-50/20";
+      default:
+        return "border-l-4 border-l-blue-500";
+    }
+  };
+
+  return (
+    <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
+            <Bell className="w-4 h-4" />
+            <span>Proactive Expiration & Claims Sentinel</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
+            Alerts & Expiration Reminders
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Automated notifications for approaching warranty deadlines, RMA updates, and required evidence.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleSimulateReminder}
+            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 transition-colors cursor-pointer"
+          >
+            Simulate 30-Day Alert
+          </button>
+          <button
+            onClick={markAllNotificationsAsRead}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <CheckCheck className="w-4 h-4" />
+            <span>Mark All Read</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filter Tabs */}
+      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
+        {["all", "unread", "warranty", "claims"].map((f) => (
+          <button
+            key={f}
+            onClick={() => setFilter(f)}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              filter === f
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {f === "all"
+              ? "All Alerts"
+              : f === "unread"
+              ? "Unread Only"
+              : f === "warranty"
+              ? "Warranty Expiry"
+              : "Claim Updates"}
+          </button>
+        ))}
+      </div>
+
+      {/* Notifications List */}
+      {filteredNotifications.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
+          <Bell className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+          <h3 className="text-base font-bold text-slate-900">All caught up!</h3>
+          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+            No unread alerts or approaching expiration deadlines right now.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredNotifications.map((notif) => (
+            <div
+              key={notif.id}
+              onClick={() => {
+                markNotificationAsRead(notif.id);
+                if (notif.linkTarget) onNavigate(notif.linkTarget as NavView);
+              }}
+              className={`p-4 rounded-xl border border-slate-200 bg-white hover:border-blue-300 transition-all cursor-pointer shadow-xs ${
+                !notif.read ? "bg-blue-50/20 font-medium" : ""
+              } ${getPriorityStyle(notif.priority)}`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    {!notif.read && (
+                      <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+                    )}
+                    <span className="text-xs font-bold text-slate-900">
+                      {notif.title}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      {new Date(notif.date).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {notif.message}
+                  </p>
+                </div>
+
+                <div className="shrink-0 flex items-center gap-2">
+                  <span className="text-xs text-blue-600 font-semibold flex items-center gap-0.5">
+                    <span>Inspect</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

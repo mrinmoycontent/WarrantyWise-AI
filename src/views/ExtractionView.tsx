@@ -1,0 +1,836 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useRef } from "react";
+import {
+  FileScan,
+  UploadCloud,
+  CheckCircle2,
+  AlertTriangle,
+  Sparkles,
+  Camera,
+  FileText,
+  Save,
+  ArrowRight,
+  Eye,
+  Info,
+  ShieldAlert,
+  Edit2,
+  ExternalLink,
+  ChevronDown,
+  RotateCcw,
+} from "lucide-react";
+import { extractDocumentApi } from "../services/apiClient.ts";
+import {
+  saveProduct,
+  saveWarranty,
+  saveDocument,
+  saveProductAsync,
+  saveWarrantyAsync,
+  saveDocumentAsync,
+  computeProductStatus,
+  isDuplicateProduct,
+} from "../services/storageService.ts";
+import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
+import { CurrencySelect } from "../components/CurrencySelect.tsx";
+import { formatCurrencyAmount } from "../utils/currencies.ts";
+import { testSampleDocuments } from "../data/seedData.ts";
+import type {
+  DocumentExtractionResult,
+  ProductItem,
+  WarrantyRecord,
+  UploadedDocument,
+  UserProfile,
+} from "../types/warranty.ts";
+import type { NavView } from "../components/Sidebar.tsx";
+
+interface ExtractionViewProps {
+  user: UserProfile;
+  onNavigate: (view: NavView) => void;
+  onProductCreated: (product: ProductItem) => void;
+}
+
+export const ExtractionView: React.FC<ExtractionViewProps> = ({
+  user,
+  onNavigate,
+  onProductCreated,
+}) => {
+  const [file, setFile] = useState<File | null>(null);
+  const [filePreview, setFilePreview] = useState<string | null>(null);
+  const [fileName, setFileName] = useState<string>("");
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStep, setProcessingStep] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [extraction, setExtraction] = useState<DocumentExtractionResult | null>(null);
+  const [savedSuccess, setSavedSuccess] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Editable form state after extraction
+  const [editableProduct, setEditableProduct] = useState({
+    name: "",
+    brand: "",
+    model: "",
+    serial_number: "",
+    category: "",
+    price: 0,
+    currency: "INR",
+    purchase_date: "",
+    retailer: "",
+    invoice_number: "",
+  });
+
+  const [editableWarranty, setEditableWarranty] = useState({
+    provider: "",
+    type: "manufacturer" as "manufacturer" | "extended" | "retailer" | "commercial",
+    duration_months: 12,
+    start_date: "",
+    end_date: "",
+    parts_coverage: "",
+    labour_coverage: "",
+    exclusions: [] as string[],
+    conditions: [] as string[],
+    claim_procedure: "",
+  });
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFileSelection = (selectedFile: File) => {
+    setError(null);
+    setExtraction(null);
+    setSavedSuccess(false);
+    setFile(selectedFile);
+    setFileName(selectedFile.name);
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const result = e.target?.result as string;
+      setFilePreview(result);
+    };
+    reader.readAsDataURL(selectedFile);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFileSelection(e.dataTransfer.files[0]);
+    }
+  };
+
+  const runExtraction = async (base64Content?: string, name?: string) => {
+    const dataToProcess = base64Content || filePreview;
+    const activeFileName = name || fileName || "document.jpg";
+
+    if (!dataToProcess) {
+      setError("Please select or drop a document image or PDF first.");
+      return;
+    }
+
+    setIsProcessing(true);
+    setError(null);
+    setSavedSuccess(false);
+
+    try {
+      setProcessingStep("Reading document and analyzing visual layout...");
+      await new Promise((r) => setTimeout(r, 600));
+
+      setProcessingStep("Invoking Gemini 3.8 Flash multimodal legal parser...");
+      const result = await extractDocumentApi(
+        dataToProcess,
+        file?.type || "image/jpeg",
+        activeFileName
+      );
+
+      setProcessingStep("Validating field confidence and evidence citations...");
+      await new Promise((r) => setTimeout(r, 400));
+
+      setExtraction(result);
+
+      // Populate editable fields
+      const detectedCurrency = result.purchase?.currency ? result.purchase.currency.toUpperCase().trim() : "INR";
+      setEditableProduct({
+        name: result.product.name || "Unknown Product",
+        brand: result.product.brand || "Unknown Brand",
+        model: result.product.model || "",
+        serial_number: result.product.serial_number || "",
+        category: result.product.category || "Consumer Electronics",
+        price: result.purchase.price || 0,
+        currency: detectedCurrency,
+        purchase_date: result.purchase.purchase_date || new Date().toISOString().split("T")[0],
+        retailer: result.purchase.retailer_name || "Retailer",
+        invoice_number: result.purchase.invoice_number || "",
+      });
+
+      // Calculate end date if not provided
+      let computedEndDate = result.warranty.end_date || "";
+      if (!computedEndDate && result.purchase.purchase_date && result.warranty.duration_months) {
+        try {
+          const d = new Date(result.purchase.purchase_date);
+          d.setMonth(d.getMonth() + Number(result.warranty.duration_months));
+          computedEndDate = d.toISOString().split("T")[0];
+        } catch (e) {
+          computedEndDate = "";
+        }
+      }
+
+      setEditableWarranty({
+        provider: result.warranty.provider || result.product.brand || "Manufacturer",
+        type: (result.warranty.type as "manufacturer") || "manufacturer",
+        duration_months: result.warranty.duration_months || 12,
+        start_date: result.warranty.start_date || result.purchase.purchase_date || "",
+        end_date: computedEndDate,
+        parts_coverage: result.warranty.parts_coverage || "Full manufacturing parts",
+        labour_coverage: result.warranty.labour_coverage || "Full authorized labor",
+        exclusions: result.warranty.exclusions || [],
+        conditions: result.warranty.conditions || [],
+        claim_procedure: result.warranty.claim_procedure || "Contact authorized manufacturer support",
+      });
+    } catch (err: unknown) {
+      console.error("Extraction error:", err);
+      const msg = err instanceof Error ? err.message : "Document extraction failed";
+      setError(msg);
+    } finally {
+      setIsProcessing(false);
+      setProcessingStep("");
+    }
+  };
+
+  const handleLoadSample = (sample: typeof testSampleDocuments[0]) => {
+    // Generate a clean mock data url
+    const svgMock = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="%23f8fafc"/><text x="30" y="50" font-family="sans-serif" font-size="18" font-weight="bold" fill="%230f172a">${sample.brand} Official Invoice</text><text x="30" y="90" font-family="sans-serif" font-size="13" fill="%23475569">Item: ${sample.title}</text><text x="30" y="120" font-family="sans-serif" font-size="13" fill="%23475569">Retailer: ${sample.retailer}</text><text x="30" y="150" font-family="sans-serif" font-size="13" fill="%232563eb">Valid 24-Month Manufacturer Warranty</text></svg>`;
+
+    setFilePreview(svgMock);
+    setFileName(sample.fileName);
+    runExtraction(svgMock, sample.fileName);
+  };
+
+  const handleSaveVerifiedProduct = async () => {
+    if (!editableProduct.name) {
+      setError("Product name is required.");
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      const productId = `prod_${Date.now()}`;
+      const warrantyId = `warr_${Date.now()}`;
+      const docId = `doc_${Date.now()}`;
+
+      let downloadUrl = "";
+      let storagePath = "";
+      if (file && user.id) {
+        try {
+          const uploadRes = await uploadDocumentToStorage(user.id, file, docId);
+          downloadUrl = uploadRes.downloadUrl;
+          storagePath = uploadRes.storagePath;
+        } catch (storageErr) {
+          console.warn("Storage upload notice:", storageErr);
+        }
+      }
+
+      const newProduct: ProductItem = {
+        id: productId,
+        userId: user.id,
+        name: editableProduct.name,
+        brand: editableProduct.brand,
+        model: editableProduct.model,
+        serialNumber: editableProduct.serial_number || "PENDING-VERIFICATION",
+        category: editableProduct.category,
+        purchaseDate: editableProduct.purchase_date,
+        retailer: editableProduct.retailer,
+        purchasePrice: Number(editableProduct.price) || 0,
+        currency: editableProduct.currency,
+        invoiceNumber: editableProduct.invoice_number,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        status: "active", // dynamically computed below
+        warrantyId: warrantyId,
+        documentIds: [docId],
+      };
+
+      const newWarranty: WarrantyRecord = {
+        id: warrantyId,
+        productId: productId,
+        userId: user.id,
+        provider: editableWarranty.provider || editableProduct.brand,
+        warrantyType: editableWarranty.type,
+        durationMonths: Number(editableWarranty.duration_months) || 12,
+        startDate: editableWarranty.start_date || "",
+        endDate: editableWarranty.end_date || "",
+        partsCoverage: editableWarranty.parts_coverage,
+        labourCoverage: editableWarranty.labour_coverage,
+        exclusions: editableWarranty.exclusions,
+        conditions: editableWarranty.conditions,
+        claimProcedure: editableWarranty.claim_procedure,
+        requiredDocuments: extraction?.warranty.required_documents || ["Original purchase receipt"],
+        serviceContacts: {
+          phone: extraction?.warranty.service_contacts?.phone || undefined,
+          email: extraction?.warranty.service_contacts?.email || undefined,
+          portalUrl: extraction?.warranty.service_contacts?.portal_url || undefined,
+          address: extraction?.warranty.service_contacts?.physical_address || undefined,
+        },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const finalProduct = computeProductStatus(newProduct, [newWarranty]);
+
+      const newDocument: UploadedDocument = {
+        id: docId,
+        userId: user.id,
+        productId: productId,
+        fileName: fileName || "Invoice.jpg",
+        fileSize: file?.size || 250000,
+        mimeType: file?.type || "image/jpeg",
+        fileDataUrl: filePreview || "",
+        storagePath: storagePath || undefined,
+        downloadUrl: downloadUrl || undefined,
+        documentType: extraction?.document_type || "invoice",
+        uploadedAt: new Date().toISOString(),
+        extractionResult: extraction || undefined,
+        verifiedByUser: true,
+      };
+
+      await saveWarrantyAsync(newWarranty);
+      await saveProductAsync(finalProduct);
+      await saveDocumentAsync(newDocument);
+
+      setIsSaving(false);
+      setSavedSuccess(true);
+      onProductCreated(finalProduct);
+    } catch (saveErr) {
+      console.error("Save verified product error:", saveErr);
+      setIsSaving(false);
+      setError(saveErr instanceof Error ? saveErr.message : "Failed to save product to vault.");
+    }
+  };
+
+  const isLowConfidence = (field: string) => {
+    if (!extraction?.field_confidence) return false;
+    const score = extraction.field_confidence[field];
+    return typeof score === "number" && score < 0.85;
+  };
+
+  return (
+    <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-8">
+      {/* Page Header */}
+      <div className="pb-3 border-b border-slate-200">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
+          <FileScan className="w-4 h-4" />
+          <span>Module 1 Multimodal Vision Engine</span>
+        </div>
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
+          Document Extraction Engine
+        </h1>
+        <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl leading-relaxed">
+          Upload any invoice, warranty card, receipt, or service document. Gemini 3.8 Flash extracts structured product identity, purchase proofs, warranty periods, and explicit exclusion clauses with field-level confidence.
+        </p>
+      </div>
+
+      {/* 1-Click Instant Sample Test Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+            <span>Try Instant Demo Invoices (1-Click Multimodal Test)</span>
+          </span>
+          <span className="text-[11px] text-slate-400">No upload required</span>
+        </div>
+        <div className="grid sm:grid-cols-3 gap-2.5">
+          {testSampleDocuments.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => handleLoadSample(s)}
+              disabled={isProcessing}
+              className="p-2.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left transition-all cursor-pointer disabled:opacity-50"
+            >
+              <div className="text-xs font-bold text-slate-800 truncate">{s.brand}</div>
+              <div className="text-[11px] text-slate-500 truncate">{s.title}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Upload & Dropzone Area */}
+      {!extraction && (
+        <div
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={handleDrop}
+          className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-2xl bg-white p-8 sm:p-12 text-center transition-colors shadow-xs"
+        >
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={(e) => e.target.files?.[0] && handleFileSelection(e.target.files[0])}
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            className="hidden"
+          />
+          <input
+            type="file"
+            ref={cameraInputRef}
+            onChange={(e) => e.target.files?.[0] && handleFileSelection(e.target.files[0])}
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+          />
+
+          <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center mb-4 border border-blue-100">
+            <UploadCloud className="w-8 h-8 stroke-[1.8]" />
+          </div>
+
+          <h3 className="text-base sm:text-lg font-bold text-slate-900">
+            {fileName ? fileName : "Upload Invoice or Warranty Document"}
+          </h3>
+          <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md mx-auto">
+            Drag and drop JPEG, PNG, WEBP, or PDF. You can also capture photos directly from your phone camera.
+          </p>
+
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer"
+            >
+              Select File from Device
+            </button>
+            <button
+              onClick={() => cameraInputRef.current?.click()}
+              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-200 transition-colors flex items-center gap-2 cursor-pointer"
+            >
+              <Camera className="w-4 h-4 text-slate-600" />
+              <span>Use Camera</span>
+            </button>
+          </div>
+
+          {filePreview && (
+            <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col items-center">
+              <div className="text-xs font-semibold text-slate-700 mb-3 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>Document Ready for Multimodal Analysis</span>
+              </div>
+              <button
+                onClick={() => runExtraction()}
+                disabled={isProcessing}
+                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Extract with Gemini 3.8 Flash</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Processing State */}
+      {isProcessing && (
+        <div className="bg-white rounded-2xl border border-blue-200 p-8 text-center shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-full border-4 border-blue-600 border-t-transparent animate-spin mx-auto"></div>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Multimodal Gemini Extraction in Progress</h3>
+            <p className="text-xs text-blue-600 font-mono mt-1">{processingStep}</p>
+          </div>
+          <p className="text-xs text-slate-400 max-w-sm mx-auto">
+            Parsing invoice metadata, cross-referencing brand serial rules, and isolating exclusion clauses...
+          </p>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+          <span className="font-medium">{error}</span>
+        </div>
+      )}
+
+      {/* Saved Success Banner */}
+      {savedSuccess && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6 text-emerald-900 shadow-sm space-y-4">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+            <div>
+              <h3 className="text-base font-bold text-emerald-950">
+                Product & Warranty Successfully Verified & Saved!
+              </h3>
+              <p className="text-xs text-emerald-700 mt-0.5">
+                The product is now active in your registry. You can inspect its clauses or file a claim with the Copilot anytime.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              onClick={() => onNavigate("products")}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+            >
+              View in Products Registry
+            </button>
+            <button
+              onClick={() => onNavigate("claim-copilot")}
+              className="px-4 py-2 bg-white text-emerald-800 border border-emerald-300 rounded-lg text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
+            >
+              Test Claim Copilot
+            </button>
+            <button
+              onClick={() => {
+                setExtraction(null);
+                setFilePreview(null);
+                setFile(null);
+                setSavedSuccess(false);
+              }}
+              className="px-4 py-2 text-slate-600 hover:text-slate-900 text-xs font-medium cursor-pointer"
+            >
+              Scan Another Document
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Extraction Results & Verification Form */}
+      {extraction && !savedSuccess && (
+        <div className="space-y-6">
+          {/* Header Action Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-white rounded-xl border border-slate-200 shadow-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Extracted Document:
+              </span>
+              <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                {extraction.document_type.toUpperCase()}
+              </span>
+              <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                {extraction.extraction_status.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setExtraction(null)}
+                className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 font-medium cursor-pointer flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Re-scan</span>
+              </button>
+              <button
+                onClick={handleSaveVerifiedProduct}
+                disabled={isSaving}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs rounded-lg shadow-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSaving ? "Persisting to Cloud..." : "Confirm & Save to Registry"}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Verification Warnings & Low Confidence Notice */}
+          {extraction.verification_required && extraction.verification_required.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-2">
+              <div className="font-bold flex items-center gap-2 text-amber-800">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <span>Human Verification Advised for {extraction.verification_required.length} Field(s)</span>
+              </div>
+              <ul className="list-disc pl-5 space-y-1">
+                {extraction.verification_required.map((v, i) => (
+                  <li key={i}>
+                    <span className="font-semibold">{v.field}:</span> {v.reason}{" "}
+                    <span className="text-amber-700 font-medium">({v.suggested_action})</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Two-Column Form & Evidence Inspector */}
+          <div className="grid lg:grid-cols-3 gap-6">
+            {/* Left Column: Editable Product & Warranty Data (2 Cols) */}
+            <div className="lg:col-span-2 space-y-6">
+              {/* Card 1: Product Identification */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Edit2 className="w-4 h-4 text-blue-600" />
+                    <span>Product Identification</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Click any field to edit</span>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Product Name
+                      {isLowConfidence("product_name") && (
+                        <span className="ml-2 text-amber-600 font-bold">(Review)</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={editableProduct.name}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, name: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Brand</label>
+                    <input
+                      type="text"
+                      value={editableProduct.brand}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, brand: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Model Number</label>
+                    <input
+                      type="text"
+                      value={editableProduct.model}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, model: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Serial Number
+                      {isLowConfidence("serial_number") && (
+                        <span className="ml-2 text-amber-600 font-bold">(Low Confidence)</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={editableProduct.serial_number}
+                      onChange={(e) =>
+                        setEditableProduct({ ...editableProduct, serial_number: e.target.value })
+                      }
+                      placeholder="e.g. SN-98124901"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Category</label>
+                    <input
+                      type="text"
+                      value={editableProduct.category}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, category: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Price</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editableProduct.price}
+                        onChange={(e) =>
+                          setEditableProduct({ ...editableProduct, price: parseFloat(e.target.value) || 0 })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <CurrencySelect
+                        value={editableProduct.currency}
+                        onChange={(curr) => setEditableProduct({ ...editableProduct, currency: curr })}
+                        label="Currency (ISO 4217)"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 2: Purchase & Retailer Info */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div className="pb-2 border-b border-slate-100">
+                  <h3 className="text-sm font-bold text-slate-900">Purchase & Retailer Information</h3>
+                </div>
+
+                <div className="grid sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Retailer / Seller</label>
+                    <input
+                      type="text"
+                      value={editableProduct.retailer}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, retailer: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Purchase Date</label>
+                    <input
+                      type="date"
+                      value={editableProduct.purchase_date}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, purchase_date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Invoice / Order #</label>
+                    <input
+                      type="text"
+                      value={editableProduct.invoice_number}
+                      onChange={(e) => setEditableProduct({ ...editableProduct, invoice_number: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 3: Warranty Terms & Clauses */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div className="pb-2 border-b border-slate-100">
+                  <h3 className="text-sm font-bold text-slate-900">Warranty Clauses & Protection Envelope</h3>
+                </div>
+
+                <div className="grid sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Provider</label>
+                    <input
+                      type="text"
+                      value={editableWarranty.provider}
+                      onChange={(e) => setEditableWarranty({ ...editableWarranty, provider: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Duration (Months)</label>
+                    <input
+                      type="number"
+                      value={editableWarranty.duration_months}
+                      onChange={(e) =>
+                        setEditableWarranty({
+                          ...editableWarranty,
+                          duration_months: parseInt(e.target.value) || 12,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Expiry Date</label>
+                    <input
+                      type="date"
+                      value={editableWarranty.end_date}
+                      onChange={(e) => setEditableWarranty({ ...editableWarranty, end_date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-2 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Parts & Labor Coverage</label>
+                    <input
+                      type="text"
+                      value={editableWarranty.parts_coverage}
+                      onChange={(e) => setEditableWarranty({ ...editableWarranty, parts_coverage: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Identified Exclusions ({editableWarranty.exclusions.length})
+                    </label>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      {editableWarranty.exclusions.map((ex, idx) => (
+                        <div key={idx} className="flex items-center gap-2 text-slate-700">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                          <span>{ex}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column: Evidence Citations & Field Confidence */}
+            <div className="space-y-6">
+              {/* Confidence Ratings */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3">
+                  Field-Level AI Confidence
+                </h4>
+                <div className="space-y-2.5">
+                  {Object.entries(extraction.field_confidence).map(([field, score]) => {
+                    const pct = Math.round(score * 100);
+                    const isHigh = pct >= 90;
+                    const isMed = pct >= 75 && pct < 90;
+                    return (
+                      <div key={field} className="text-xs">
+                        <div className="flex justify-between text-slate-600 mb-1">
+                          <span className="capitalize">{field.replace(/_/g, " ")}</span>
+                          <span className="font-mono font-semibold">{pct}%</span>
+                        </div>
+                        <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              isHigh ? "bg-emerald-500" : isMed ? "bg-blue-500" : "bg-amber-500"
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Verbatim Evidence Citations */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3 flex items-center justify-between">
+                  <span>Document Evidence Quotes</span>
+                  <span className="text-[11px] text-blue-600">{extraction.evidence.length} Cited</span>
+                </h4>
+
+                <div className="space-y-3">
+                  {extraction.evidence.length === 0 ? (
+                    <div className="text-xs text-slate-400">No explicit quotes captured.</div>
+                  ) : (
+                    extraction.evidence.map((ev, idx) => (
+                      <div key={idx} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                        <div className="font-semibold text-slate-800 capitalize flex items-center justify-between mb-1">
+                          <span>{ev.field.replace(/_/g, " ")}</span>
+                          <span className="text-[10px] text-slate-400 font-mono">Page {ev.page_number}</span>
+                        </div>
+                        <blockquote className="italic text-slate-600 font-serif border-l-2 border-blue-400 pl-2 text-[11px]">
+                          "{ev.source_quote}"
+                        </blockquote>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Confirmation CTA Card */}
+              <div className="p-5 rounded-xl bg-slate-900 text-white shadow-xs space-y-3">
+                <div className="font-bold text-sm">Save to Encrypted Vault</div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Saving binds this document to your product record and activates expiration notifications.
+                </p>
+                <button
+                  onClick={handleSaveVerifiedProduct}
+                  disabled={isSaving}
+                  className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSaving ? "Persisting to Cloud Vault..." : "Confirm & Save Product"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
