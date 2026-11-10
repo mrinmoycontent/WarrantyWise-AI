@@ -22,7 +22,8 @@ import {
   ChevronDown,
   RotateCcw,
 } from "lucide-react";
-import { extractDocumentApi } from "../services/apiClient.ts";
+import { extractDocumentApi, formatExtractionError } from "../services/apiClient.ts";
+import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import {
   saveProduct,
   saveWarranty,
@@ -102,8 +103,6 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setError(null);
     setExtraction(null);
     setSavedSuccess(false);
-    setFile(selectedFile);
-    setFileName(selectedFile.name);
     // A new document starts with a clean extraction form. Never carry warranty
     // details from the previously scanned product into this document.
     setEditableProduct({
@@ -114,6 +113,18 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       provider: "", type: "manufacturer", duration_months: 0, start_date: "", end_date: "",
       parts_coverage: "", labour_coverage: "", exclusions: [], conditions: [], claim_procedure: "",
     });
+
+    const validation = validateDocumentUploadFile(selectedFile);
+    if (!validation.valid) {
+      setFile(null);
+      setFileName("");
+      setFilePreview(null);
+      setError(validation.error || "Unsupported file. Choose PDF, JPG, JPEG, PNG, or WEBP under 10 MB.");
+      return;
+    }
+
+    setFile(selectedFile);
+    setFileName(selectedFile.name);
     const reader = new FileReader();
     reader.onload = (e) => {
       const result = e.target?.result as string;
@@ -139,10 +150,15 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     }
     const dataToProcess = base64Content || filePreview;
     const activeFileName = name || fileName || "document.jpg";
-    const activeMimeType = file?.type || (/\.pdf$/i.test(activeFileName) ? "application/pdf" : /\.png$/i.test(activeFileName) ? "image/png" : /\.webp$/i.test(activeFileName) ? "image/webp" : "image/jpeg");
 
     if (!dataToProcess) {
       setError("Please select or drop a document image or PDF first.");
+      return;
+    }
+
+    const activeMimeType = normalizeDocumentMimeType(file?.type, activeFileName, dataToProcess);
+    if (!activeMimeType) {
+      setError("Unsupported document format. Accepted formats: PDF, JPG, JPEG, PNG, and WEBP.");
       return;
     }
 
@@ -152,9 +168,9 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
     try {
       setProcessingStep("Reading document and analyzing visual layout...");
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 400));
 
-      setProcessingStep("Invoking Gemini 3.8 Flash multimodal legal parser...");
+      setProcessingStep("Invoking Gemini Flash multimodal document parser...");
       const result = await extractDocumentApi(
         dataToProcess,
         activeMimeType,
@@ -215,8 +231,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       });
     } catch (err: unknown) {
       console.error("Extraction error:", err);
-      const msg = err instanceof Error ? err.message : "Document extraction failed";
-      setError(msg);
+      setError(formatExtractionError(err));
     } finally {
       setIsProcessing(false);
       setProcessingStep("");
@@ -312,7 +327,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         productId: productId,
         fileName: fileName || "Invoice.jpg",
         fileSize: file?.size || 250000,
-        mimeType: file?.type || "image/jpeg",
+        mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
         fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
         storagePath: storagePath || undefined,
         documentType: extraction?.document_type || "invoice",
@@ -423,7 +438,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>Extract with Gemini 3.8 Flash</span>
+                <span>Extract with Gemini AI</span>
               </button>
             </div>
           )}
@@ -446,9 +461,18 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
       {/* Error Banner */}
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-3">
-          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-          <span className="font-medium">{error}</span>
+        <div role="alert" className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="font-medium leading-relaxed">{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("add-product")}
+            className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 font-semibold hover:bg-rose-100 shrink-0 cursor-pointer"
+          >
+            Enter Details Manually
+          </button>
         </div>
       )}
 

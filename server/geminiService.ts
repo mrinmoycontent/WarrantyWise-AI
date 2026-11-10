@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
 import type {
   DocumentExtractionResult,
@@ -14,27 +14,309 @@ import type {
   SafeRecommendedAction,
   EvidenceChecklistItem,
   FinalAssessment,
-  ConfirmedCoverageItem,
-  PotentialCoverageItem,
-  PotentialExclusionItem,
-  UnknownInformationItem,
 } from "../src/types/warranty.ts";
 
 dotenv.config();
 
-// Initialize the Gemini client on the server only
-const apiKey = process.env.GEMINI_API_KEY || "";
+export type ExtractionErrorCode =
+  | "MISSING_GEMINI_KEY"
+  | "GEMINI_AUTH_ERROR"
+  | "GEMINI_QUOTA_EXCEEDED"
+  | "GEMINI_MODEL_ERROR"
+  | "INVALID_DOCUMENT"
+  | "DOCUMENT_TOO_LARGE"
+  | "EXTRACTION_RESPONSE_ERROR"
+  | "SERVER_ERROR";
 
-let aiClient: GoogleGenAI | null = null;
-if (apiKey) {
-  aiClient = new GoogleGenAI({
-    apiKey: apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
+export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+
+export function getActiveGeminiModel(): string {
+  const configured = (process.env.GEMINI_MODEL || "").trim();
+  return configured || DEFAULT_GEMINI_MODEL;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean((process.env.GEMINI_API_KEY || "").trim());
+}
+
+/** Structured, sanitized service error preserving HTTP status and actionable error code. */
+export class ExtractionServiceError extends Error {
+  readonly code: ExtractionErrorCode;
+  readonly httpStatus: number;
+  readonly model?: string;
+  readonly upstreamStatus?: number;
+  readonly retryable: boolean;
+
+  constructor(
+    code: ExtractionErrorCode,
+    httpStatus: number,
+    message: string,
+    options?: { model?: string; upstreamStatus?: number; retryable?: boolean }
+  ) {
+    super(message);
+    this.name = "ExtractionServiceError";
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.model = options?.model;
+    this.upstreamStatus = options?.upstreamStatus;
+    this.retryable = Boolean(options?.retryable);
+  }
+}
+
+let cachedKey = "";
+let cachedClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) return null;
+  if (cachedClient && cachedKey === apiKey) return cachedClient;
+  cachedKey = apiKey;
+  cachedClient = new GoogleGenAI({ apiKey });
+  return cachedClient;
+}
+
+function parseUpstreamErrorMetadata(err: unknown): {
+  status?: number;
+  apiStatus?: string;
+  rawMessage: string;
+} {
+  const errObj = typeof err === "object" && err !== null ? (err as Record<string, unknown>) : {};
+  let status = typeof errObj.status === "number" ? errObj.status : undefined;
+  let apiStatus = typeof errObj.code === "string" ? errObj.code : undefined;
+  const rawMessage = err instanceof Error ? err.message : String(err || "");
+
+  // @google/genai ApiError often embeds a JSON payload in err.message
+  const jsonStart = rawMessage.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(rawMessage.slice(jsonStart)) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      if (parsed.error) {
+        if (!status && typeof parsed.error.code === "number") status = parsed.error.code;
+        if (!apiStatus && typeof parsed.error.status === "string") apiStatus = parsed.error.status;
+      }
+    } catch {
+      // Non-JSON message
+    }
+  }
+
+  return { status, apiStatus, rawMessage };
+}
+
+/** Classifies upstream Gemini/runtime failures without leaking credentials or prompt contents. */
+export function classifyGeminiError(err: unknown, model?: string): ExtractionServiceError {
+  if (err instanceof ExtractionServiceError) return err;
+
+  const { status, apiStatus, rawMessage } = parseUpstreamErrorMetadata(err);
+  const lower = rawMessage.toLowerCase();
+  const isAbortOrTimeout =
+    (err instanceof Error && err.name === "AbortError") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("aborted");
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    apiStatus === "PERMISSION_DENIED" ||
+    apiStatus === "UNAUTHENTICATED" ||
+    lower.includes("api_key_invalid") ||
+    lower.includes("api key not valid")
+  ) {
+    return new ExtractionServiceError(
+      "GEMINI_AUTH_ERROR",
+      502,
+      "AI service authentication failed. Verify the server GEMINI_API_KEY and API permissions.",
+      { model, upstreamStatus: status, retryable: false }
+    );
+  }
+
+  if (
+    status === 429 ||
+    apiStatus === "RESOURCE_EXHAUSTED" ||
+    lower.includes("quota") ||
+    lower.includes("rate limit")
+  ) {
+    return new ExtractionServiceError(
+      "GEMINI_QUOTA_EXCEEDED",
+      429,
+      "Gemini AI quota or rate limit was reached. Wait a moment and retry, or enter product details manually.",
+      { model, upstreamStatus: status || 429, retryable: true }
+    );
+  }
+
+  if (
+    status === 413 ||
+    lower.includes("request entity too large") ||
+    lower.includes("payload size") ||
+    lower.includes("exceeds the maximum")
+  ) {
+    return new ExtractionServiceError(
+      "DOCUMENT_TOO_LARGE",
+      413,
+      "The uploaded document is too large for processing. Compress it under 10 MB and retry.",
+      { model, upstreamStatus: status || 413, retryable: false }
+    );
+  }
+
+  if (
+    status === 400 &&
+    (lower.includes("image") ||
+      lower.includes("pdf") ||
+      lower.includes("unable to process input") ||
+      lower.includes("unsupported mime") ||
+      lower.includes("corrupt") ||
+      lower.includes("decode") ||
+      lower.includes("invalid_argument"))
+  ) {
+    const isThinkingConfigIssue = lower.includes("thinkinglevel") || lower.includes("thinking");
+    if (!isThinkingConfigIssue) {
+      return new ExtractionServiceError(
+        "INVALID_DOCUMENT",
+        400,
+        "The uploaded file could not be read as a valid document. Upload a clear PDF, JPG, PNG, or WEBP file.",
+        { model, upstreamStatus: 400, retryable: false }
+      );
+    }
+  }
+
+  if (
+    isAbortOrTimeout ||
+    status === 503 ||
+    status === 504 ||
+    status === 502 ||
+    status === 500 ||
+    status === 404 ||
+    apiStatus === "UNAVAILABLE" ||
+    apiStatus === "NOT_FOUND" ||
+    apiStatus === "DEADLINE_EXCEEDED"
+  ) {
+    const message = isAbortOrTimeout || status === 503 || apiStatus === "UNAVAILABLE"
+      ? "The AI model is temporarily overloaded or timed out. Retry shortly or enter the details manually."
+      : "The configured Gemini model could not process this request.";
+    return new ExtractionServiceError("GEMINI_MODEL_ERROR", 503, message, {
+      model,
+      upstreamStatus: status || (isAbortOrTimeout ? 504 : 503),
+      retryable: true,
+    });
+  }
+
+  return new ExtractionServiceError(
+    "SERVER_ERROR",
+    500,
+    "An unexpected server error occurred during AI processing. Please retry or enter details manually.",
+    { model, upstreamStatus: status, retryable: false }
+  );
+}
+
+function getCandidateModels(): string[] {
+  const primary = getActiveGeminiModel();
+  const list = [primary, DEFAULT_GEMINI_MODEL, "gemini-3.1-flash-lite"];
+  return Array.from(new Set(list));
+}
+
+async function generateWithModelFallback(options: {
+  contents: unknown;
+  systemInstruction: string;
+  responseSchema?: unknown;
+  responseMimeType?: string;
+  timeoutMs?: number;
+  requestId?: string;
+  operation: string;
+}): Promise<{ text: string; modelUsed: string }> {
+  const client = getAiClient();
+  if (!client) {
+    throw new ExtractionServiceError(
+      "MISSING_GEMINI_KEY",
+      503,
+      "AI extraction is not configured because GEMINI_API_KEY is missing on the server."
+    );
+  }
+
+  const candidates = getCandidateModels();
+  const timeoutMs = options.timeoutMs ?? 30000;
+  let lastError: ExtractionServiceError | null = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const config: Record<string, unknown> = {
+        systemInstruction: options.systemInstruction,
+        abortSignal: controller.signal,
+      };
+      if (options.responseMimeType) config.responseMimeType = options.responseMimeType;
+      if (options.responseSchema) config.responseSchema = options.responseSchema;
+      if (/^gemini-3/.test(model)) {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
+
+      const response = await client.models.generateContent({
+        model,
+        contents: options.contents as never,
+        config: config as never,
+      });
+      clearTimeout(timer);
+
+      const responseText = (response.text || "").trim();
+      if (!responseText) {
+        const finishReason = response.candidates?.[0]?.finishReason || "EMPTY";
+        throw new ExtractionServiceError(
+          "EXTRACTION_RESPONSE_ERROR",
+          502,
+          `The AI returned an empty response (${finishReason}). Retry with a clearer document or enter details manually.`,
+          { model }
+        );
+      }
+
+      return { text: responseText, modelUsed: model };
+    } catch (err: unknown) {
+      clearTimeout(timer);
+      const classified = classifyGeminiError(err, model);
+      lastError = classified;
+
+      console.warn(`[${options.operation}] model attempt failed`, {
+        requestId: options.requestId || "n/a",
+        model,
+        code: classified.code,
+        upstreamStatus: classified.upstreamStatus ?? null,
+        hasNextFallback: classified.retryable && i < candidates.length - 1,
+      });
+
+      if (!classified.retryable) {
+        throw classified;
+      }
+    }
+  }
+
+  throw lastError!;
+}
+
+/** Parses JSON from model output, stripping accidental markdown code fences. */
+function parseStructuredJson<T>(rawText: string, model: string): T {
+  const stripped = rawText
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  try {
+    const parsed = JSON.parse(stripped) as T;
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Parsed value is not a JSON object");
+    }
+    return parsed;
+  } catch {
+    throw new ExtractionServiceError(
+      "EXTRACTION_RESPONSE_ERROR",
+      502,
+      "The AI returned malformed JSON for this document. Please retry or enter the details manually.",
+      { model }
+    );
+  }
 }
 
 /**
@@ -45,26 +327,42 @@ const documentExtractionSchema = {
   properties: {
     document_type: {
       type: Type.STRING,
-      description: "Type of document: invoice, warranty_card, warranty_booklet, service_record, receipt, extended_contract, or unknown",
+      enum: [
+        "invoice",
+        "warranty_card",
+        "warranty_booklet",
+        "service_record",
+        "receipt",
+        "extended_contract",
+        "unknown",
+      ],
+      description:
+        "Type of document: invoice, warranty_card, warranty_booklet, service_record, receipt, extended_contract, or unknown",
     },
     extraction_status: {
       type: Type.STRING,
+      enum: ["success", "partial", "failed", "needs_verification"],
       description: "Extraction quality: success, partial, failed, or needs_verification",
     },
     purchase: {
       type: Type.OBJECT,
       properties: {
-        customer_name: { type: Type.STRING, description: "Customer name or null" },
-        retailer_name: { type: Type.STRING, description: "Retailer or seller name or null" },
-        invoice_number: { type: Type.STRING, description: "Invoice number or null" },
-        order_id: { type: Type.STRING, description: "Order ID or transaction reference or null" },
-        purchase_date: { type: Type.STRING, description: "Date of purchase in YYYY-MM-DD format if identifiable, or preserve raw text if ambiguous, or null" },
-        delivery_date: { type: Type.STRING, description: "Delivery date or null" },
-        price: { type: Type.NUMBER, description: "Total price paid numeric or null" },
+        customer_name: { type: Type.STRING, nullable: true, description: "Customer name or null" },
+        retailer_name: { type: Type.STRING, nullable: true, description: "Retailer or seller name or null" },
+        invoice_number: { type: Type.STRING, nullable: true, description: "Invoice number or null" },
+        order_id: { type: Type.STRING, nullable: true, description: "Order ID or transaction reference or null" },
+        purchase_date: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Date of purchase in YYYY-MM-DD format if identifiable, or preserve raw text if ambiguous, or null",
+        },
+        delivery_date: { type: Type.STRING, nullable: true, description: "Delivery date or null" },
+        price: { type: Type.NUMBER, nullable: true, description: "Total price paid numeric or null" },
         currency: {
           type: Type.STRING,
+          nullable: true,
           description:
-            "Standard 3-letter ISO 4217 currency code detected from invoice text or symbols (e.g., INR for ₹ or Rs, USD for $, EUR for €, GBP for £, CAD for C$, AUD for A$, SGD for S$, AED for AED/Dhs, JPY for ¥, etc.). Never assume USD or INR if the invoice indicates another currency. Return null if no currency can be determined.",
+            "Standard 3-letter ISO 4217 currency code detected from invoice text or symbols (e.g., INR for ₹ or Rs, USD for US$, EUR for €, GBP for £, CAD for C$, AUD for A$, SGD for S$, AED for AED/Dhs, JPY for ¥). Return null if no currency can be determined.",
         },
       },
       required: ["customer_name", "retailer_name", "invoice_number", "order_id", "purchase_date", "price", "currency"],
@@ -72,37 +370,59 @@ const documentExtractionSchema = {
     product: {
       type: Type.OBJECT,
       properties: {
-        name: { type: Type.STRING, description: "Name of the product" },
-        brand: { type: Type.STRING, description: "Brand / manufacturer" },
-        model: { type: Type.STRING, description: "Model number or name or null" },
-        serial_number: { type: Type.STRING, description: "Serial number or IMEI or null" },
-        category: { type: Type.STRING, description: "Category (e.g. Electronics, Home Appliances, Computing, Audio) or null" },
-        quantity: { type: Type.NUMBER, description: "Quantity purchased or null" },
+        name: { type: Type.STRING, description: "Name of the product or empty string if unreadable" },
+        brand: { type: Type.STRING, description: "Brand / manufacturer or empty string if unreadable" },
+        model: { type: Type.STRING, nullable: true, description: "Model number or name or null" },
+        serial_number: { type: Type.STRING, nullable: true, description: "Serial number or IMEI or null" },
+        category: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Category (e.g. Electronics, Home Appliances, Computing, Audio) or null",
+        },
+        quantity: { type: Type.NUMBER, nullable: true, description: "Quantity purchased or null" },
       },
       required: ["name", "brand", "model", "serial_number", "category"],
     },
     warranty: {
       type: Type.OBJECT,
       properties: {
-        provider: { type: Type.STRING, description: "Warranty provider or guarantor name or null" },
-        type: { type: Type.STRING, description: "manufacturer, extended, retailer, commercial, none, or null" },
-        duration_months: { type: Type.NUMBER, description: "Warranty duration in months or null" },
-        start_date: { type: Type.STRING, description: "Warranty start date YYYY-MM-DD or null" },
-        end_date: { type: Type.STRING, description: "Warranty expiry date YYYY-MM-DD or null" },
-        parts_coverage: { type: Type.STRING, description: "Exact parts coverage only when explicitly stated in this document; otherwise null" },
-        labour_coverage: { type: Type.STRING, description: "Exact labour coverage only when explicitly stated in this document; otherwise null" },
-        special_coverage: { type: Type.STRING, description: "Any special coverage (e.g. screen, compressor, motor) or null" },
+        provider: { type: Type.STRING, nullable: true, description: "Warranty provider or guarantor name or null" },
+        type: {
+          type: Type.STRING,
+          nullable: true,
+          enum: ["manufacturer", "extended", "retailer", "commercial", "none"],
+          description: "manufacturer, extended, retailer, commercial, none, or null",
+        },
+        duration_months: { type: Type.NUMBER, nullable: true, description: "Warranty duration in months or null" },
+        start_date: { type: Type.STRING, nullable: true, description: "Warranty start date YYYY-MM-DD or null" },
+        end_date: { type: Type.STRING, nullable: true, description: "Warranty expiry date YYYY-MM-DD or null" },
+        parts_coverage: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Exact parts coverage only when explicitly stated in this document; otherwise null",
+        },
+        labour_coverage: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Exact labour coverage only when explicitly stated in this document; otherwise null",
+        },
+        special_coverage: {
+          type: Type.STRING,
+          nullable: true,
+          description: "Any special coverage (e.g. screen, compressor, motor) or null",
+        },
         exclusions: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
-          description: "Only verbatim exclusions explicitly printed in the uploaded document. For invoices and receipts, return an empty array unless an exclusion is explicitly printed there. Never infer common or generic exclusions.",
+          description:
+            "Only verbatim exclusions explicitly printed in the uploaded document. For invoices and receipts, return an empty array unless an exclusion is explicitly printed there. Never infer common or generic exclusions.",
         },
         conditions: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
           description: "Only conditions explicitly printed in the uploaded document. Never infer standard conditions.",
         },
-        claim_procedure: { type: Type.STRING, description: "Instructions on how to file a claim or null" },
+        claim_procedure: { type: Type.STRING, nullable: true, description: "Instructions on how to file a claim or null" },
         required_documents: {
           type: Type.ARRAY,
           items: { type: Type.STRING },
@@ -111,10 +431,10 @@ const documentExtractionSchema = {
         service_contacts: {
           type: Type.OBJECT,
           properties: {
-            phone: { type: Type.STRING, description: "Support phone number or null" },
-            email: { type: Type.STRING, description: "Support email or null" },
-            portal_url: { type: Type.STRING, description: "Service portal URL or website or null" },
-            physical_address: { type: Type.STRING, description: "Authorized service address or null" },
+            phone: { type: Type.STRING, nullable: true, description: "Support phone number or null" },
+            email: { type: Type.STRING, nullable: true, description: "Support email or null" },
+            portal_url: { type: Type.STRING, nullable: true, description: "Service portal URL or website or null" },
+            physical_address: { type: Type.STRING, nullable: true, description: "Authorized service address or null" },
           },
         },
       },
@@ -122,7 +442,8 @@ const documentExtractionSchema = {
     },
     field_confidence: {
       type: Type.OBJECT,
-      description: "Confidence scores between 0.0 and 1.0 for extracted fields (e.g. product_name, serial_number, purchase_date, warranty_duration)",
+      description:
+        "Confidence scores between 0.0 and 1.0 for extracted fields (e.g. product_name, serial_number, purchase_date, warranty_duration)",
       properties: {
         product_name: { type: Type.NUMBER },
         brand: { type: Type.NUMBER },
@@ -145,7 +466,7 @@ const documentExtractionSchema = {
         },
         required: ["field", "page_number", "source_quote"],
       },
-      description: "Citations of exact snippets supporting extracted values",
+      description: "Citations of exact snippets supporting extracted values, including currency symbol/code with price.",
     },
     missing_information: {
       type: Type.ARRAY,
@@ -198,76 +519,71 @@ const documentExtractionSchema = {
 export async function extractDocumentWithGemini(
   base64Data: string,
   mimeType: string,
-  fileName?: string
+  fileName?: string,
+  requestId?: string
 ): Promise<DocumentExtractionResult> {
-  const cleanMime = mimeType || "image/jpeg";
-  // Strip data url prefix if present
-  const pureBase64 = base64Data.includes("base64,")
+  const cleanMime = (mimeType || "image/jpeg").trim().toLowerCase();
+  const pureBase64 = (base64Data.includes("base64,")
     ? base64Data.split("base64,")[1]
-    : base64Data;
+    : base64Data
+  ).replace(/\s+/g, "");
+
+  if (!pureBase64) {
+    throw new ExtractionServiceError(
+      "INVALID_DOCUMENT",
+      400,
+      "The uploaded document payload is empty. Please re-select the file and retry."
+    );
+  }
 
   const prompt = `You are WarrantyWise AI's literal document extraction engine. Read ONLY the uploaded document. Do not use general product knowledge or remembered manufacturer policies.
 
 DOCUMENT SOURCE RULES:
-1. First classify the document as invoice, receipt, warranty_card, warranty_booklet, extended_contract, service_record, or unknown.
+1. First classify the document strictly as one of: invoice, receipt, warranty_card, warranty_booklet, extended_contract, service_record, or unknown.
 2. An invoice/receipt is primarily proof of purchase. Extract product, seller, invoice number, purchase date, price and currency. Do NOT populate warranty exclusions, parts coverage, labour coverage, claim procedure, service contacts or generic conditions unless those exact terms are visibly printed on this invoice/receipt.
 3. A warranty card/booklet/extended contract may contain warranty terms. Extract only clauses explicitly visible in that uploaded document.
 4. Never infer a 12-month warranty, a warranty provider, coverage percentages, free labour, free replacement, exclusions, claim procedure, required documents or contact details.
 5. For every non-empty warranty term, provide a verbatim evidence quote that contains the actual term. Do not invent page numbers.
-6. Missing values must be null, empty strings, zero for duration, or empty arrays as appropriate. Do not fill gaps with plausible values.
+6. Missing values must be JSON null (never placeholder strings like "NOT_SPECIFIED", "N/A", or "null"), 0/null for numeric duration, or empty arrays as appropriate. Do not fill gaps with plausible values.
 7. Preserve ambiguous dates verbatim and flag them for user verification.
-8. Detect currency from printed evidence. ₹, Rs. or INR means INR. C$, CAD means CAD; A$, AUD means AUD; S$, SGD means SGD; € means EUR; £ means GBP; AED/Dhs means AED; US$ or explicit USD means USD. A bare $ is ambiguous unless context clearly identifies the currency. Never default to USD.
+8. Detect currency from printed evidence. ₹, Rs. or INR means INR. C$, CAD means CAD; A$, AUD means AUD; S$, SGD means SGD; € means EUR; £ means GBP; AED/Dhs means AED; US$ or explicit USD means USD. A bare $ is ambiguous unless context clearly identifies the currency. Never default to USD. Include the verbatim price+currency text (e.g. "Rs. 79,900.00" or "₹1,49,990") in evidence.
 9. Return field-level confidence and exact verbatim evidence quotes. If evidence is absent, mark the field for verification.
 10. File name hint is for display only and MUST NOT be used to guess the product or populate fields: ${fileName || "uploaded_document"}.`;
 
-  if (aiClient) {
-    try {
-      const apiCall = aiClient.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: cleanMime,
-                data: pureBase64,
-              },
-            },
-            {
-              text: prompt,
-            },
-          ],
+  const { text, modelUsed } = await generateWithModelFallback({
+    contents: {
+      parts: [
+        {
+          inlineData: {
+            mimeType: cleanMime,
+            data: pureBase64,
+          },
         },
-        config: {
-          systemInstruction:
-            "You are a literal document extraction engine, not a warranty expert. Transcribe only what is visible in the supplied file. Never use product knowledge to fill missing invoice or policy fields. Never invent clauses, exclusions, page numbers, retailer details, dates, serial numbers, coverage or warranty duration.",
-          responseMimeType: "application/json",
-          responseSchema: documentExtractionSchema,
+        {
+          text: prompt,
         },
-      });
+      ],
+    },
+    systemInstruction:
+      "You are a literal document extraction engine, not a warranty expert. Transcribe only what is visible in the supplied file. Never use product knowledge to fill missing invoice or policy fields. Never invent clauses, exclusions, page numbers, retailer details, dates, serial numbers, coverage or warranty duration.",
+    responseMimeType: "application/json",
+    responseSchema: documentExtractionSchema,
+    timeoutMs: 45000,
+    requestId,
+    operation: "extract-document",
+  });
 
-      // 60-second timeout guard with proper cleanup
-      let timer: NodeJS.Timeout;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Gemini multimodal extraction timed out")), 60000);
-      });
-
-      const response = await Promise.race([
-        apiCall,
-        timeoutPromise,
-      ]).finally(() => {
-        clearTimeout(timer);
-      });
-
-      const responseText = response.text || "{}";
-      const parsed: DocumentExtractionResult = JSON.parse(responseText);
-      return sanitizeExtractionResult(parsed);
-    } catch (err: unknown) {
-      console.error("Document extraction failed; no synthetic result will be returned.", err);
-      throw new Error("Document extraction failed. Please check the file and try again. No sample or guessed data was substituted.");
-    }
-  } else {
-    throw new Error("Document scanning is not configured because the server AI key is unavailable. No sample or guessed data was substituted.");
+  const parsed = parseStructuredJson<DocumentExtractionResult>(text, modelUsed);
+  if (!parsed.product || !parsed.purchase || !parsed.warranty) {
+    throw new ExtractionServiceError(
+      "EXTRACTION_RESPONSE_ERROR",
+      502,
+      "The AI returned an incomplete extraction structure. Retry or enter details manually.",
+      { model: modelUsed }
+    );
   }
+
+  return sanitizeExtractionResult(parsed);
 }
 
 /**
@@ -614,40 +930,17 @@ REPORTED ISSUE:
 
 Generate the complete structured JSON analysis adhering strictly to the 5 mandates above.`;
 
-  if (aiClient) {
-    try {
-      const apiCall = aiClient.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: prompt,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: claimCopilotSchema,
-        },
-      });
+  const { text, modelUsed } = await generateWithModelFallback({
+    contents: prompt,
+    systemInstruction,
+    responseMimeType: "application/json",
+    responseSchema: claimCopilotSchema,
+    timeoutMs: 45000,
+    operation: "claim-copilot",
+  });
 
-      // 60-second timeout guard with proper cleanup
-      let timer: NodeJS.Timeout;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Gemini claim copilot timed out")), 60000);
-      });
-
-      const response = await Promise.race([
-        apiCall,
-        timeoutPromise,
-      ]).finally(() => {
-        clearTimeout(timer);
-      });
-
-      const parsed: ClaimCopilotAnalysis = JSON.parse(response.text || "{}");
-      return sanitizeClaimAnalysis(parsed, request);
-    } catch (err) {
-      console.error("Claim analysis failed; refusing to generate unsupported policy conclusions.", err);
-      throw new Error("Claim analysis is temporarily unavailable. Please try again. No fallback policy clauses were generated.");
-    }
-  } else {
-    throw new Error("Claim analysis is not configured because the server AI key is unavailable.");
-  }
+  const parsed = parseStructuredJson<ClaimCopilotAnalysis>(text, modelUsed);
+  return sanitizeClaimAnalysis(parsed, request);
 }
 
 /**
@@ -678,29 +971,36 @@ User says: "${message}"
 
 Respond as WarrantyWise AI Claim Copilot. Be helpful, professional, evidence-focused, objective, and consumer-advocating while avoiding false guarantees. If the user clarifies a fact (e.g. confirms no water damage, provides a receipt date), incorporate it. Keep response crisp, structured, and empathetic.`;
 
-  if (aiClient) {
-    try {
-      const response = await aiClient.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: prompt,
-        config: {
-          systemInstruction:
-            "You are WarrantyWise AI Claim Copilot. Speak directly to the consumer in natural, supportive, objective language. Avoid disclaimers overload, but never guarantee warranty payout.",
-        },
-      });
+  try {
+    const { text } = await generateWithModelFallback({
+      contents: prompt,
+      systemInstruction:
+        "You are WarrantyWise AI Claim Copilot. Speak directly to the consumer in natural, supportive, objective language. Avoid disclaimers overload, but never guarantee warranty payout.",
+      timeoutMs: 30000,
+      operation: "chat-copilot",
+    });
 
-      return {
-        reply: response.text || "I have analyzed your update. Let's incorporate this into your claim documentation.",
-      };
-    } catch (err) {
-      console.warn("Copilot chat API error:", err);
-    }
+    return {
+      reply: text || "I have analyzed your update. Let's incorporate this into your claim documentation.",
+    };
+  } catch (err) {
+    console.warn("Copilot chat API error:", err instanceof ExtractionServiceError ? err.code : "unknown");
   }
 
   // Fallback intelligent conversation
   return {
     reply: `I understand. Regarding your ${context.product.name}, having this detail documented strengthens your claim position against provider pushback. I've noted this fact and recommend keeping photos or receipts on hand. Would you like me to adjust the wording of your formal claim draft to reflect this?`,
   };
+}
+
+function cleanNullableString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^(null|undefined|n\/a|na|none|not[_\s]?(specified|provided|available|applicable)|unknown)$/i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 /**
@@ -714,35 +1014,62 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
   const normalizedEvidence = (fieldNames: string[]) =>
     evidence.filter((item) => fieldNames.includes(String(item.field || "").toLowerCase()));
   const supportedText = (value: unknown, fieldNames: string[]) => {
-    if (typeof value !== "string" || !value.trim()) return null;
+    const cleaned = cleanNullableString(value);
+    if (!cleaned) return null;
     const quotes = normalizedEvidence(fieldNames).map((item) => item.source_quote || "");
-    return quotes.some((quote) => quote.toLowerCase().includes(value.trim().toLowerCase())) ? value.trim() : null;
+    return quotes.some((quote) => quote.toLowerCase().includes(cleaned.toLowerCase())) ? cleaned : null;
   };
   const supportedList = (values: unknown, fieldNames: string[]) => {
     if (!Array.isArray(values)) return [];
     const quotes = normalizedEvidence(fieldNames).map((item) => item.source_quote || "");
-    return values.filter((value) => typeof value === "string" && value.trim() &&
-      quotes.some((quote) => quote.toLowerCase().includes(value.trim().toLowerCase())));
+    return values.filter((value) => {
+      const cleaned = cleanNullableString(value);
+      return Boolean(cleaned && quotes.some((quote) => quote.toLowerCase().includes(cleaned.toLowerCase())));
+    });
   };
 
-  const rawType = String(data.document_type || "unknown").toLowerCase();
-  const allowedTypes = ["invoice", "warranty_card", "warranty_booklet", "service_record", "receipt", "extended_contract", "unknown"];
-  const documentType = allowedTypes.includes(rawType) ? rawType as DocumentExtractionResult["document_type"] : "unknown";
+  const rawType = String(data.document_type || "unknown").trim().toLowerCase();
+  const allowedTypes = [
+    "invoice",
+    "warranty_card",
+    "warranty_booklet",
+    "service_record",
+    "receipt",
+    "extended_contract",
+    "unknown",
+  ];
+  let normalizedRawType = rawType;
+  if (!allowedTypes.includes(normalizedRawType)) {
+    if (normalizedRawType.includes("invoice")) normalizedRawType = "invoice";
+    else if (normalizedRawType.includes("receipt")) normalizedRawType = "receipt";
+    else if (normalizedRawType.includes("warranty") && normalizedRawType.includes("card")) normalizedRawType = "warranty_card";
+    else if (normalizedRawType.includes("warranty") && (normalizedRawType.includes("booklet") || normalizedRawType.includes("policy") || normalizedRawType.includes("terms"))) normalizedRawType = "warranty_booklet";
+    else if (normalizedRawType.includes("extended")) normalizedRawType = "extended_contract";
+    else if (normalizedRawType.includes("service")) normalizedRawType = "service_record";
+    else normalizedRawType = "unknown";
+  }
+  const documentType = normalizedRawType as DocumentExtractionResult["document_type"];
   const isPurchaseDocument = documentType === "invoice" || documentType === "receipt";
   const isPolicyDocument = documentType === "warranty_card" || documentType === "warranty_booklet" || documentType === "extended_contract";
 
   // Currency must be grounded in a printed symbol/code in a document evidence quote.
   let currency: string | null = null;
-  if (/₹|\bINR\b|\bRs\.?\s?\d/i.test(evidenceText)) currency = "INR";
+  if (/₹|\bINR\b|\bRs\.?\s?[\d,]/i.test(evidenceText)) currency = "INR";
   else if (/C\$|\bCAD\b/i.test(evidenceText)) currency = "CAD";
   else if (/A\$|\bAUD\b/i.test(evidenceText)) currency = "AUD";
   else if (/S\$|\bSGD\b/i.test(evidenceText)) currency = "SGD";
   else if (/€|\bEUR\b/i.test(evidenceText)) currency = "EUR";
   else if (/£|\bGBP\b/i.test(evidenceText)) currency = "GBP";
-  else if (/\bAED\b|Dhs/i.test(evidenceText)) currency = "AED";
+  else if (/\bAED\b|\bDhs\b/i.test(evidenceText)) currency = "AED";
   else if (/US\$|\bUSD\b/i.test(evidenceText)) currency = "USD";
   else if (/\bJPY\b|¥/i.test(evidenceText)) currency = "JPY";
   else if (/\bCHF\b/i.test(evidenceText)) currency = "CHF";
+  else {
+    const modelCurrency = cleanNullableString(data.purchase?.currency)?.toUpperCase() || null;
+    if (modelCurrency && /^[A-Z]{3}$/.test(modelCurrency) && evidenceText.toUpperCase().includes(modelCurrency)) {
+      currency = modelCurrency;
+    }
+  }
 
   const warrantyProvider = isPurchaseDocument ? null : supportedText(data.warranty?.provider, ["provider", "warranty_provider", "manufacturer"]);
   const durationEvidence = normalizedEvidence(["warranty_duration", "duration_months", "warranty_period"]);
@@ -751,29 +1078,36 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
   const warrantyStart = isPolicyDocument ? supportedText(data.warranty?.start_date, ["warranty_start_date", "start_date", "warranty_period"]) : null;
   const warrantyEnd = isPolicyDocument ? supportedText(data.warranty?.end_date, ["warranty_end_date", "end_date", "expiry_date", "warranty_period"]) : null;
   const allowedWarrantyTypes = ["manufacturer", "extended", "retailer", "commercial", "none"];
-  const warrantyType = isPolicyDocument && allowedWarrantyTypes.includes(String(data.warranty?.type || ""))
-    ? data.warranty.type : null;
+  const rawWarrType = cleanNullableString(data.warranty?.type)?.toLowerCase() || "";
+  const warrantyType = isPolicyDocument && allowedWarrantyTypes.includes(rawWarrType)
+    ? (rawWarrType as DocumentExtractionResult["warranty"]["type"]) : null;
+
+  const allowedStatuses = ["success", "partial", "failed", "needs_verification"];
+  const rawStatus = String(data.extraction_status || "needs_verification").toLowerCase();
+  const extractionStatus = (allowedStatuses.includes(rawStatus)
+    ? rawStatus
+    : "needs_verification") as DocumentExtractionResult["extraction_status"];
 
   return {
     document_type: documentType,
-    extraction_status: data.extraction_status || "needs_verification",
+    extraction_status: extractionStatus,
     purchase: {
-      customer_name: data.purchase?.customer_name || null,
-      retailer_name: data.purchase?.retailer_name || null,
-      invoice_number: data.purchase?.invoice_number || null,
-      order_id: data.purchase?.order_id || null,
-      purchase_date: data.purchase?.purchase_date || null,
-      delivery_date: data.purchase?.delivery_date || null,
-      price: typeof data.purchase?.price === "number" ? data.purchase.price : null,
+      customer_name: cleanNullableString(data.purchase?.customer_name),
+      retailer_name: cleanNullableString(data.purchase?.retailer_name),
+      invoice_number: cleanNullableString(data.purchase?.invoice_number),
+      order_id: cleanNullableString(data.purchase?.order_id),
+      purchase_date: cleanNullableString(data.purchase?.purchase_date),
+      delivery_date: cleanNullableString(data.purchase?.delivery_date),
+      price: typeof data.purchase?.price === "number" && !Number.isNaN(data.purchase.price) ? data.purchase.price : null,
       currency,
     },
     product: {
-      name: data.product?.name || "",
-      brand: data.product?.brand || "",
-      model: data.product?.model || null,
-      serial_number: data.product?.serial_number || null,
-      category: data.product?.category || null,
-      quantity: typeof data.product?.quantity === "number" ? data.product.quantity : null,
+      name: cleanNullableString(data.product?.name) || "",
+      brand: cleanNullableString(data.product?.brand) || "",
+      model: cleanNullableString(data.product?.model),
+      serial_number: cleanNullableString(data.product?.serial_number),
+      category: cleanNullableString(data.product?.category),
+      quantity: typeof data.product?.quantity === "number" && !Number.isNaN(data.product.quantity) ? data.product.quantity : null,
     },
     warranty: {
       provider: warrantyProvider,

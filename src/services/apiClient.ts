@@ -12,16 +12,125 @@ import type {
   ServiceRecord,
 } from "../types/warranty.ts";
 
-async function authenticatedJsonHeaders(): Promise<Record<string, string>> {
+export type ApiErrorCode =
+  | "MISSING_GEMINI_KEY"
+  | "GEMINI_AUTH_ERROR"
+  | "GEMINI_QUOTA_EXCEEDED"
+  | "GEMINI_MODEL_ERROR"
+  | "INVALID_DOCUMENT"
+  | "DOCUMENT_TOO_LARGE"
+  | "EXTRACTION_RESPONSE_ERROR"
+  | "AUTH_ERROR"
+  | "SERVER_ERROR";
+
+export class ApiClientError extends Error {
+  readonly code: ApiErrorCode;
+  readonly status: number;
+  readonly requestId?: string;
+
+  constructor(message: string, code: ApiErrorCode, status: number, requestId?: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.code = code;
+    this.status = status;
+    this.requestId = requestId;
+  }
+}
+
+function inferCodeFromStatus(status: number): ApiErrorCode {
+  if (status === 401) return "AUTH_ERROR";
+  if (status === 413) return "DOCUMENT_TOO_LARGE";
+  if (status === 400 || status === 415) return "INVALID_DOCUMENT";
+  if (status === 429) return "GEMINI_QUOTA_EXCEEDED";
+  if (status === 502 || status === 503 || status === 504) return "GEMINI_MODEL_ERROR";
+  return "SERVER_ERROR";
+}
+
+async function authenticatedJsonHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
-    throw new Error("Please sign in before using document scanning or Claim Copilot.");
+    throw new ApiClientError(
+      "Please sign in before using document scanning or Claim Copilot.",
+      "AUTH_ERROR",
+      401
+    );
   }
-  const idToken = await currentUser.getIdToken();
+  const idToken = await currentUser.getIdToken(forceRefresh);
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${idToken}`,
   };
+}
+
+async function postAuthenticatedJson<T>(url: string, body: unknown, fallbackMessage: string): Promise<T> {
+  const sendRequest = async (forceRefresh: boolean) => {
+    const headers = await authenticatedJsonHeaders(forceRefresh);
+    return fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  };
+
+  let res: Response;
+  try {
+    res = await sendRequest(false);
+    if (res.status === 401 && auth.currentUser) {
+      res = await sendRequest(true);
+    }
+  } catch (err) {
+    if (err instanceof ApiClientError) throw err;
+    throw new ApiClientError(
+      "Could not reach the WarrantyWise AI server. Check your connection and try again.",
+      "SERVER_ERROR",
+      0
+    );
+  }
+
+  if (!res.ok) {
+    const errorData = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: ApiErrorCode;
+      requestId?: string;
+    };
+    const code = errorData.code || inferCodeFromStatus(res.status);
+    const message = errorData.error || `${fallbackMessage} (${res.status})`;
+    throw new ApiClientError(message, code, res.status, errorData.requestId);
+  }
+
+  const json = (await res.json()) as { data: T };
+  return json.data;
+}
+
+/** Converts an extraction error into clear, actionable guidance for the UI without losing context. */
+export function formatExtractionError(err: unknown): string {
+  if (err instanceof ApiClientError) {
+    const ref = err.requestId ? ` [Ref: ${err.requestId}]` : "";
+    switch (err.code) {
+      case "MISSING_GEMINI_KEY":
+        return `AI scanning unavailable: server GEMINI_API_KEY is missing. Enter details manually.${ref}`;
+      case "GEMINI_AUTH_ERROR":
+        return `AI authentication error: verify the server Gemini API key and permissions. Enter details manually.${ref}`;
+      case "GEMINI_QUOTA_EXCEEDED":
+        return `AI quota or rate limit reached. Please wait a minute and retry, or enter product details manually.${ref}`;
+      case "GEMINI_MODEL_ERROR":
+        return `${err.message}${ref}`;
+      case "INVALID_DOCUMENT":
+        return `${err.message}${ref}`;
+      case "DOCUMENT_TOO_LARGE":
+        return `Document exceeds the 10 MB size limit. Upload a smaller or compressed PDF/image.${ref}`;
+      case "EXTRACTION_RESPONSE_ERROR":
+        return `AI response could not be parsed cleanly. Retry with a clearer scan or enter details manually.${ref}`;
+      case "AUTH_ERROR":
+        return `${err.message}${ref}`;
+      case "SERVER_ERROR":
+      default:
+        return `${err.message}${ref}`;
+    }
+  }
+  return err instanceof Error
+    ? err.message
+    : "Document extraction failed. Please retry or enter details manually.";
 }
 
 export interface HealthResponse {
@@ -43,7 +152,7 @@ export async function checkServerHealth(): Promise<HealthResponse> {
       status: "degraded",
       service: "WarrantyWise AI Engine",
       geminiConfigured: false,
-      model: "gemini-3.8-flash",
+      model: "gemini-3-flash-preview",
       timestamp: new Date().toISOString(),
     };
   }
@@ -54,24 +163,11 @@ export async function extractDocumentApi(
   mimeType: string,
   fileName?: string
 ): Promise<DocumentExtractionResult> {
-  const headers = await authenticatedJsonHeaders();
-  const res = await fetch("/api/extract-document", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      documentBase64,
-      mimeType,
-      fileName,
-    }),
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.error || `Document extraction failed (${res.status})`);
-  }
-
-  const json = await res.json();
-  return json.data;
+  return postAuthenticatedJson<DocumentExtractionResult>(
+    "/api/extract-document",
+    { documentBase64, mimeType, fileName },
+    "Document extraction failed"
+  );
 }
 
 export interface ClaimCopilotPayload {
@@ -90,20 +186,11 @@ export interface ClaimCopilotPayload {
 export async function runClaimCopilotApi(
   payload: ClaimCopilotPayload
 ): Promise<ClaimCopilotAnalysis> {
-  const headers = await authenticatedJsonHeaders();
-  const res = await fetch("/api/claim-copilot", {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.error || `Claim Copilot analysis failed (${res.status})`);
-  }
-
-  const json = await res.json();
-  return json.data;
+  return postAuthenticatedJson<ClaimCopilotAnalysis>(
+    "/api/claim-copilot",
+    payload,
+    "Claim Copilot analysis failed"
+  );
 }
 
 export async function chatCopilotApi(
@@ -115,18 +202,9 @@ export async function chatCopilotApi(
     history: Array<{ role: "user" | "assistant"; content: string }>;
   }
 ): Promise<{ reply: string }> {
-  const headers = await authenticatedJsonHeaders();
-  const res = await fetch("/api/chat-copilot", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ message, context }),
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.error || `Copilot chat failed (${res.status})`);
-  }
-
-  const json = await res.json();
-  return json.data;
+  return postAuthenticatedJson<{ reply: string }>(
+    "/api/chat-copilot",
+    { message, context },
+    "Copilot chat failed"
+  );
 }

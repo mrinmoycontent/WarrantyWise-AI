@@ -41,7 +41,8 @@ import {
   getUserProfile,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
-import { extractDocumentApi } from "../services/apiClient.ts";
+import { extractDocumentApi, formatExtractionError } from "../services/apiClient.ts";
+import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
 import {
   formatCurrencyAmount,
@@ -185,24 +186,8 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
   // File validator helper
   const validateFile = (file: File): string | null => {
-    const validMimes = [
-      "image/jpeg",
-      "image/jpg",
-      "image/png",
-      "image/webp",
-      "application/pdf",
-    ];
-    const isImage = validMimes.includes((file.type || "").toLowerCase());
-    const isExtOk = /\.(jpe?g|png|webp|pdf)$/i.test(file.name);
-
-    if ((file.type && !isImage) || !isExtOk) {
-      return "Supported formats: PDF, JPG, JPEG, PNG, and WEBP only.";
-    }
-    const maxSizeBytes = 10 * 1024 * 1024; // 10MB
-    if (file.size > maxSizeBytes) {
-      return `File exceeds maximum allowed size of 10MB (Current: ${(file.size / (1024 * 1024)).toFixed(1)}MB).`;
-    }
-    return null;
+    const result = validateDocumentUploadFile(file);
+    return result.valid ? null : (result.error || "Supported formats: PDF, JPG, JPEG, PNG, and WEBP only.");
   };
 
   // Handle stage document upload
@@ -221,7 +206,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         id: `stage_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         name: file.name,
         size: file.size,
-        type: file.type || (/\.pdf$/i.test(file.name) ? "application/pdf" : /\.png$/i.test(file.name) ? "image/png" : /\.webp$/i.test(file.name) ? "image/webp" : "image/jpeg"),
+        type: normalizeDocumentMimeType(file.type, file.name, dataUrl) || "image/jpeg",
         dataUrl,
         category,
         file,
@@ -243,9 +228,9 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       setScanError("AI processing is disabled. Enable AI document processing in Settings & Privacy before scanning.");
       return;
     }
-    const err = validateFile(selectedFile);
-    if (err) {
-      setScanError(err);
+    const validation = validateDocumentUploadFile(selectedFile);
+    if (!validation.valid) {
+      setScanError(validation.error || "Unsupported document file.");
       return;
     }
 
@@ -263,13 +248,18 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
     setScanStep("Reading document pixels & analyzing visual layout...");
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setScanError("Could not read this file from your device. Please choose it again.");
+      setIsScanning(false);
+    };
     reader.onload = async (e) => {
       const dataUrl = (e.target?.result as string) || "";
+      const normalizedMime = normalizeDocumentMimeType(selectedFile.type, selectedFile.name, dataUrl) || validation.mimeType || "image/jpeg";
       try {
-        setScanStep("Invoking Gemini 3.8 Flash multimodal legal document parser...");
+        setScanStep("Invoking Gemini Flash multimodal legal document parser...");
         const result = await extractDocumentApi(
           dataUrl,
-          selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf" : /\.png$/i.test(selectedFile.name) ? "image/png" : /\.webp$/i.test(selectedFile.name) ? "image/webp" : "image/jpeg"),
+          normalizedMime,
           selectedFile.name
         );
 
@@ -320,7 +310,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           id: `scan_${Date.now()}`,
           name: selectedFile.name,
           size: selectedFile.size,
-          type: selectedFile.type || (/\.pdf$/i.test(selectedFile.name) ? "application/pdf" : /\.png$/i.test(selectedFile.name) ? "image/png" : /\.webp$/i.test(selectedFile.name) ? "image/webp" : "image/jpeg"),
+          type: normalizedMime,
           dataUrl,
           category: result.document_type === "warranty_card" ? "warranty_card"
             : result.document_type === "warranty_booklet" ? "booklet"
@@ -339,11 +329,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         setShowScanner(false);
       } catch (err: unknown) {
         console.error("Gemini scanner error:", err);
-        setScanError(
-          err instanceof Error
-            ? err.message
-            : "Gemini document scanner failed to process the document. You can still enter details manually."
-        );
+        setScanError(formatExtractionError(err));
         setIsScanning(false);
       }
     };
@@ -578,7 +564,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               <Loader2 className="w-8 h-8 text-blue-600 animate-spin mx-auto" />
               <div className="font-semibold text-sm text-slate-900">{scanStep}</div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Powered by Gemini 3.8 Flash multimodal engine. Evaluating currency symbols, product model, serial numbers, and warranty durations.
+                Powered by Gemini Flash multimodal engine. Evaluating currency symbols, product model, serial numbers, and warranty durations.
               </p>
             </div>
           ) : (

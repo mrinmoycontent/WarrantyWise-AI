@@ -7,7 +7,6 @@ import { apiRouter } from './server/apiRouter.ts';
 
 function devApiPlugin(): Plugin {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
   app.use('/api', apiRouter);
 
   return {
