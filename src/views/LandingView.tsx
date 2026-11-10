@@ -112,7 +112,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onNavigate }) => {
                 Multimodal Document Extraction
               </h3>
               <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                Processes photos, receipts, PDFs, and warranty cards using Gemini 3.8 Flash. Faithfully extracts model numbers, purchase dates, warranty clauses, and exclusions with field-level confidence ratings and verbatim quote citations.
+                Processes photos, receipts, PDFs, and warranty cards using Gemini Flash. Faithfully extracts model numbers, purchase dates, warranty clauses, and exclusions with clear extraction evidence status and verbatim quote citations.
               </p>
             </div>
             <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">

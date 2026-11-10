@@ -45,6 +45,11 @@ import { extractDocumentApi, formatExtractionError } from "../services/apiClient
 import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
 import {
+  CameraCaptureModal,
+  shouldUseNativeMobileCapture,
+} from "../components/CameraCaptureModal.tsx";
+import { buildExtractionEvidenceSummary } from "../utils/evidenceStatus.ts";
+import {
   formatCurrencyAmount,
   detectCurrencyFromText,
   SUPPORTED_CURRENCIES,
@@ -143,6 +148,19 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
   const scannerCameraInputRef = useRef<HTMLInputElement>(null);
   const docFileInputRef = useRef<HTMLInputElement>(null);
   const docCameraInputRef = useRef<HTMLInputElement>(null);
+  const [cameraTarget, setCameraTarget] = useState<"scanner" | "doc" | null>(null);
+
+  const openCameraFor = (target: "scanner" | "doc") => {
+    if (target === "scanner") setScanError(null);
+    else setFormError(null);
+
+    if (shouldUseNativeMobileCapture()) {
+      if (target === "scanner") scannerCameraInputRef.current?.click();
+      else docCameraInputRef.current?.click();
+    } else {
+      setCameraTarget(target);
+    }
+  };
 
   // Recalculate end date from start date + duration months
   const recalculateEndDate = (start: string, months: number) => {
@@ -263,7 +281,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           selectedFile.name
         );
 
-        setScanStep("Detecting currency, extracting clauses and confidence scores...");
+        setScanStep("Detecting currency, verifying clauses, and checking evidence status...");
         await new Promise((r) => setTimeout(r, 400));
 
         setExtractionResult(result);
@@ -339,6 +357,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
   // Handle Form Submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError(null);
 
     // Validate Required Fields
@@ -557,7 +576,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 </h2>
               </div>
               <p className="text-xs text-slate-600 mt-1">
-                Upload or capture an invoice, warranty slip, or receipt (PDF, JPG, JPEG, PNG, WEBP $\le 10$MB). Gemini will automatically extract fields, detect currencies, and populate this form.
+                Upload or capture an invoice, warranty slip, or receipt (PDF, JPG, JPEG, PNG, WEBP up to 10 MB). Gemini will automatically extract fields, detect currencies, and populate this form.
               </p>
             </div>
             <button
@@ -616,12 +635,12 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      scannerCameraInputRef.current?.click();
+                      openCameraFor("scanner");
                     }}
                     className="min-h-[44px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl border border-slate-300 flex items-center gap-2 cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
-                    <span>Take Photo</span>
+                    <span>Use Camera</span>
                   </button>
                 </div>
               </div>
@@ -647,6 +666,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               if (e.target.files && e.target.files[0]) {
                 handleProcessScanFile(e.target.files[0]);
               }
+              e.target.value = "";
             }}
           />
           <input
@@ -659,6 +679,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               if (e.target.files && e.target.files[0]) {
                 handleProcessScanFile(e.target.files[0]);
               }
+              e.target.value = "";
             }}
           />
         </div>
@@ -684,20 +705,25 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               onClick={() => setExtractedEvidenceOpen(!extractedEvidenceOpen)}
               className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 flex items-center gap-1 cursor-pointer"
             >
-              <span>{extractedEvidenceOpen ? "Hide Evidence" : "View Citations & Confidence"}</span>
+              <span>{extractedEvidenceOpen ? "Hide Evidence" : "View Citations & Evidence Status"}</span>
               {extractedEvidenceOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
           </div>
 
           {extractedEvidenceOpen && (
             <div className="pt-3 border-t border-emerald-200/80 space-y-2 text-xs">
-              <div className="font-semibold text-emerald-900">Field-Level Confidence:</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                {Object.entries(extractionResult.field_confidence || {}).map(([key, score]) => (
-                  <div key={key} className="bg-white/80 p-1.5 rounded-lg border border-emerald-200 flex justify-between">
-                    <span className="text-slate-600">{key.replace("_", " ")}:</span>
-                    <span className="font-bold text-emerald-700">
-                      {typeof score === "number" ? `${Math.round(score * 100)}%` : "N/A"}
+              <div className="font-semibold text-emerald-900">Extraction Evidence Status:</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                {buildExtractionEvidenceSummary(extractionResult).map((entry) => (
+                  <div
+                    key={entry.field}
+                    className="bg-white/90 p-2 rounded-lg border border-emerald-200 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-slate-700 font-medium truncate">{entry.label}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${entry.badgeClass}`}
+                    >
+                      {entry.status}
                     </span>
                   </div>
                 ))}
@@ -1197,7 +1223,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 Purchase Invoice, Warranty Card & Documents
               </h2>
             </div>
-            <span className="text-xs text-slate-500">PDF, JPG, PNG, WEBP ($\le 10$MB)</span>
+            <span className="text-xs text-slate-500">PDF, JPG, JPEG, PNG, WEBP (up to 10 MB)</span>
           </div>
 
           <p className="text-xs text-slate-500">
@@ -1217,11 +1243,11 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
             <button
               type="button"
-              onClick={() => docCameraInputRef.current?.click()}
+              onClick={() => openCameraFor("doc")}
               className="min-h-[44px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs rounded-xl border border-slate-300 flex items-center gap-2 transition-colors cursor-pointer"
             >
               <Camera className="w-4 h-4 text-blue-600" />
-              <span>Capture with Camera</span>
+              <span>Use Camera</span>
             </button>
           </div>
 
@@ -1295,6 +1321,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               if (e.target.files && e.target.files[0]) {
                 handleAddStagedDocument(e.target.files[0], "invoice");
               }
+              e.target.value = "";
             }}
           />
           <input
@@ -1307,6 +1334,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               if (e.target.files && e.target.files[0]) {
                 handleAddStagedDocument(e.target.files[0], "warranty_card");
               }
+              e.target.value = "";
             }}
           />
         </div>
@@ -1342,6 +1370,31 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           </button>
         </div>
       </form>
+
+      <CameraCaptureModal
+        isOpen={cameraTarget !== null}
+        title={
+          cameraTarget === "scanner"
+            ? "Scan Invoice or Warranty Card"
+            : "Capture Supporting Document"
+        }
+        subtitle="Capture a clear, well-lit image using your webcam."
+        onClose={() => setCameraTarget(null)}
+        onCapture={(capturedFile) => {
+          if (cameraTarget === "scanner") {
+            handleProcessScanFile(capturedFile);
+          } else if (cameraTarget === "doc") {
+            handleAddStagedDocument(capturedFile, "warranty_card");
+          }
+        }}
+        onChooseFileInstead={() => {
+          if (cameraTarget === "scanner") {
+            scannerFileInputRef.current?.click();
+          } else {
+            docFileInputRef.current?.click();
+          }
+        }}
+      />
     </div>
   );
 };

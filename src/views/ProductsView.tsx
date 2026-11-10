@@ -44,6 +44,7 @@ import {
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
+import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
 import type {
   ProductItem,
@@ -112,6 +113,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
   const [isDocUploading, setIsDocUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // Add Service Record State
   const [isAddingService, setIsAddingService] = useState(false);
@@ -140,10 +144,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const handleDelete = async (id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    if (confirm("Are you sure you want to remove this product and all associated warranty records?")) {
+    if (!confirm("Are you sure you want to remove this product and all associated warranty records?")) {
+      return;
+    }
+    setActionError(null);
+    try {
       await deleteProductAsync(id);
       if (selectedProduct?.id === id) setSelectedProduct(null);
       if (editingProduct?.id === id) setEditingProduct(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not delete product. Please try again.");
     }
   };
 
@@ -167,6 +177,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const handleOpenEdit = (p: ProductItem, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const warr = getWarranty(p.id);
+    setEditError(null);
     setEditingProduct(p);
     setEditForm({
       name: p.name,
@@ -190,53 +201,60 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   // Save Edit
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProduct) return;
+    if (!editingProduct || isSavingEdit) return;
+    setIsSavingEdit(true);
+    setEditError(null);
 
     const updatedProduct: ProductItem = {
       ...editingProduct,
-      name: editForm.name,
-      brand: editForm.brand,
-      model: editForm.model,
-      serialNumber: editForm.serialNumber,
+      name: editForm.name.trim(),
+      brand: editForm.brand.trim(),
+      model: editForm.model.trim(),
+      serialNumber: editForm.serialNumber.trim() || "PENDING-VERIFICATION",
       category: editForm.category,
       purchaseDate: editForm.purchaseDate,
       retailer: editForm.retailer,
       purchasePrice: Number(editForm.purchasePrice) || 0,
-      currency: editForm.currency,
+      currency: editForm.currency || "INR",
       invoiceNumber: editForm.invoiceNumber,
       updatedAt: new Date().toISOString(),
     };
 
-    // Also update warranty if exists
-    const existingWarr = getWarranty(editingProduct.id);
-    if (existingWarr) {
-      const updatedWarr: WarrantyRecord = {
-        ...existingWarr,
-        provider: editForm.provider.trim(),
-        startDate: editForm.startDate,
-        endDate: editForm.endDate,
-        partsCoverage: editForm.partsCoverage,
-        labourCoverage: editForm.labourCoverage,
-        updatedAt: new Date().toISOString(),
-      };
-      await saveWarrantyAsync(updatedWarr);
-    }
+    try {
+      await saveProductAsync(updatedProduct);
 
-    await saveProductAsync(updatedProduct);
+      // Also update warranty if exists
+      const existingWarr = getWarranty(editingProduct.id);
+      if (existingWarr) {
+        const updatedWarr: WarrantyRecord = {
+          ...existingWarr,
+          provider: editForm.provider.trim(),
+          startDate: editForm.startDate,
+          endDate: editForm.endDate,
+          partsCoverage: editForm.partsCoverage,
+          labourCoverage: editForm.labourCoverage,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveWarrantyAsync(updatedWarr);
+      }
 
-    if (selectedProduct?.id === editingProduct.id) {
-      setSelectedProduct(updatedProduct);
+      if (selectedProduct?.id === editingProduct.id) {
+        setSelectedProduct(updatedProduct);
+      }
+      setEditingProduct(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Could not save changes. Please try again.");
+    } finally {
+      setIsSavingEdit(false);
     }
-    setEditingProduct(null);
   };
 
   // Handle Document Upload for Product
   const handleDocFileSelect = (file: File) => {
     setDocUploadError(null);
-    const isAllowedExtension = /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
-    const allowedMimes = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
-    if (!isAllowedExtension || (file.type && !allowedMimes.includes(file.type.toLowerCase())) || file.size <= 0 || file.size > 10 * 1024 * 1024) {
-      setDocUploadError("Choose a PDF, JPG, PNG or WEBP file smaller than 10 MB.");
+    const validation = validateDocumentUploadFile(file);
+    if (!validation.valid) {
+      setDocUploadError(validation.error || "Choose a PDF, JPG, JPEG, PNG or WEBP file smaller than 10 MB.");
       setSelectedDocFile(null);
       setDocFileName("");
       setDocDataUrl("");
@@ -280,7 +298,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         productId: selectedProduct.id,
         fileName: docFileName,
         fileSize: selectedDocFile.size,
-        mimeType: selectedDocFile.type || (/\.pdf$/i.test(selectedDocFile.name) ? "application/pdf" : /\.png$/i.test(selectedDocFile.name) ? "image/png" : /\.webp$/i.test(selectedDocFile.name) ? "image/webp" : "image/jpeg"),
+        mimeType: normalizeDocumentMimeType(selectedDocFile.type, selectedDocFile.name) || "image/jpeg",
         fileDataUrl: demoPreview,
         storagePath,
         documentType: docType,
@@ -324,17 +342,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    await saveServiceRecordAsync(newRecord);
-    setIsAddingService(false);
-    setServiceForm({
-      serviceDate: new Date().toISOString().split("T")[0],
-      serviceProvider: "",
-      serviceType: "repair",
-      cost: 0,
-      coveredUnderWarranty: false,
-      diagnosisReport: "",
-      partsReplaced: "",
-    });
+    try {
+      await saveServiceRecordAsync(newRecord);
+      setIsAddingService(false);
+      setServiceForm({
+        serviceDate: new Date().toISOString().split("T")[0],
+        serviceProvider: "",
+        serviceType: "repair",
+        cost: 0,
+        coveredUnderWarranty: false,
+        diagnosisReport: "",
+        partsReplaced: "",
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not save service record.");
+    }
   };
 
   return (
@@ -367,6 +389,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* When NO products exist at all: MANDATORY EMPTY STATE (Requirement 8) */}
       {products.length === 0 ? (
@@ -709,23 +747,34 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <span className="font-mono font-bold text-slate-900">{getWarranty(selectedProduct.id)?.endDate || "Pending verification"}</span>
                       </div>
                       <div className="sm:col-span-2">
-                        <strong>Parts Coverage:</strong> {getWarranty(selectedProduct.id)?.partsCoverage}
+                        <strong>Parts Coverage:</strong> {getWarranty(selectedProduct.id)?.partsCoverage || "Not specified"}
                       </div>
                       <div className="sm:col-span-2">
-                        <strong>Labor Coverage:</strong> {getWarranty(selectedProduct.id)?.labourCoverage}
+                        <strong>Labor Coverage:</strong> {getWarranty(selectedProduct.id)?.labourCoverage || "Not specified"}
                       </div>
                     </div>
 
-                    {getWarranty(selectedProduct.id)?.exclusions && (
-                      <div className="pt-2 border-t border-blue-200">
-                        <div className="font-semibold text-rose-800 mb-1">Key Exclusion Clauses:</div>
+                    <div className="pt-2 border-t border-blue-200">
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="font-semibold text-rose-800">Key Exclusion Clauses:</div>
+                        {(getWarranty(selectedProduct.id)?.exclusions?.length || 0) === 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            NOT FOUND
+                          </span>
+                        )}
+                      </div>
+                      {(getWarranty(selectedProduct.id)?.exclusions?.length || 0) === 0 ? (
+                        <p className="text-xs text-slate-500 italic">
+                          No exclusions identified in the saved warranty document.
+                        </p>
+                      ) : (
                         <ul className="list-disc pl-4 space-y-0.5 text-slate-600 text-xs">
                           {getWarranty(selectedProduct.id)?.exclusions.map((ex, i) => (
                             <li key={i}>{ex}</li>
                           ))}
                         </ul>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-400">
@@ -999,7 +1048,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <div className="text-[11px] text-slate-500 flex items-center gap-2">
                           <span className="capitalize">{s.serviceType}</span>
                           <span>·</span>
-                          <span>{s.coveredUnderWarranty ? "Covered by Warranty ($0)" : `Cost: $${s.cost}`}</span>
+                          <span>
+                            {s.coveredUnderWarranty
+                              ? "Marked as covered under warranty"
+                              : `Cost: ${formatCurrencyAmount(s.cost, s.currency)}`}
+                          </span>
                         </div>
                       </div>
                     ))
@@ -1196,19 +1249,27 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
               </div>
 
+              {editError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => setEditingProduct(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-sm cursor-pointer"
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs rounded-lg shadow-sm cursor-pointer"
                 >
-                  Save Changes
+                  {isSavingEdit ? "Saving Changes..." : "Save Changes"}
                 </button>
               </div>
             </form>

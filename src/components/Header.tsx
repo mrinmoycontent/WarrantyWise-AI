@@ -71,7 +71,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Quiet AI Model indicator */}
         <span className="ml-4 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-100">
           <Sparkles className="w-3 h-3 text-blue-600" />
-          <span>Gemini 3.8 Flash</span>
+          <span>Gemini Flash</span>
         </span>
 
         {/* Demo Mode Badge */}

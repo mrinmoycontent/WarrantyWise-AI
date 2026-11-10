@@ -24,7 +24,8 @@ import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
-import { deleteClaim, saveClaim } from "../services/storageService.ts";
+import { deleteClaimAsync, saveClaimAsync } from "../services/storageService.ts";
+import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import type { ClaimRecord, ProductItem } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
@@ -45,6 +46,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [activeModalTab, setActiveModalTab] = useState<"letter" | "coverage" | "evidence" | "actions" | "citations">("letter");
   const [copied, setCopied] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
 
   const getProduct = (productId: string) => {
     return products.find((p) => p.id === productId);
@@ -55,18 +57,27 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
     return c.status === statusFilter;
   });
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
+  const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm("Delete this claim record from your vault?")) {
-      deleteClaim(id);
+    if (!confirm("Delete this claim record from your vault?")) return;
+    setClaimError(null);
+    try {
+      await deleteClaimAsync(id);
       if (selectedClaim?.id === id) setSelectedClaim(null);
+    } catch (err) {
+      setClaimError(err instanceof Error ? err.message : "Could not delete claim record.");
     }
   };
 
-  const handleUpdateStatus = (claim: ClaimRecord, newStatus: ClaimRecord["status"]) => {
-    const updated = { ...claim, status: newStatus };
-    saveClaim(updated);
-    setSelectedClaim(updated);
+  const handleUpdateStatus = async (claim: ClaimRecord, newStatus: ClaimRecord["status"]) => {
+    setClaimError(null);
+    const updated = { ...claim, status: newStatus, updatedAt: new Date().toISOString() };
+    try {
+      await saveClaimAsync(updated);
+      setSelectedClaim(updated);
+    } catch (err) {
+      setClaimError(err instanceof Error ? err.message : "Could not update claim status.");
+    }
   };
 
   const handleCopy = (text: string) => {
@@ -112,6 +123,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         </button>
       </div>
 
+      {/* Error Banner */}
+      {claimError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{claimError}</span>
+        </div>
+      )}
+
       {/* Filter Tabs */}
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
         {["all", "potentially_covered", "potentially_excluded", "expired", "approved", "resolved"].map((st) => (
@@ -148,7 +167,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         <div className="space-y-4">
           {filteredClaims.map((claim) => {
             const prod = getProduct(claim.productId);
-            const confidence = claim.copilotAnalysis?.final_assessment?.confidence_score ?? 80;
+            const evidenceInfo = evaluateClaimEvidenceConfidence(claim.copilotAnalysis?.final_assessment);
             return (
               <div
                 key={claim.id}
@@ -167,8 +186,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     <span className="text-[11px] text-slate-400 font-mono">
                       Reported: {claim.problemDate}
                     </span>
-                    <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
-                      {confidence}% Confidence
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${evidenceInfo.badgeClass}`}>
+                      {evidenceInfo.label}
                     </span>
                   </div>
 
@@ -215,11 +234,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <StatusBadge status={selectedClaim.status} size="sm" />
                   <span className="text-xs text-slate-400 font-mono">ID: {selectedClaim.id.slice(0, 16)}</span>
-                  {selectedClaim.copilotAnalysis?.final_assessment?.confidence_score && (
-                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
-                      {selectedClaim.copilotAnalysis.final_assessment.confidence_score}% Confidence
-                    </span>
-                  )}
+                  {selectedClaim.copilotAnalysis?.final_assessment && (() => {
+                    const modalEvidence = evaluateClaimEvidenceConfidence(selectedClaim.copilotAnalysis.final_assessment);
+                    return (
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${modalEvidence.badgeClass}`}>
+                        {modalEvidence.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <h2 className="text-lg font-bold text-slate-900 mt-2">
                   {selectedClaim.title}

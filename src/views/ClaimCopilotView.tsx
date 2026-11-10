@@ -31,6 +31,8 @@ import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { FinalAssessmentCard } from "../components/FinalAssessmentCard.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
+import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
+import { formatProductDisplayName } from "../utils/productFormat.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -103,6 +105,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   const [chatInput, setChatInput] = useState("");
   const [isChatSending, setIsChatSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [userApprovedDraft, setUserApprovedDraft] = useState(false);
   const [isSavingClaim, setIsSavingClaim] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveClaimError, setSaveClaimError] = useState<string | null>(null);
@@ -114,6 +117,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
     setError(null);
     setSavedSuccess(false);
     setSaveClaimError(null);
+    setUserApprovedDraft(false);
     setClaimTitle("");
     setEditableDraft({ subject: "", recipient: "", body: "", resolution: "" });
   };
@@ -205,6 +209,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
     setError(null);
     setSavedSuccess(false);
     setSaveClaimError(null);
+    setUserApprovedDraft(false);
 
     try {
       const result = await runClaimCopilotApi({
@@ -212,8 +217,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
         warranty: activeWarranty,
         reportedProblem,
         problemDate,
-        symptoms:
-          selectedSymptoms.length > 0 ? selectedSymptoms : [reportedProblem],
+        symptoms: selectedSymptoms,
         previousRepairs,
         physicalDamage,
         supportingDocuments: activeDocuments.map((d) => `${d.fileName} (${d.documentType})`),
@@ -229,25 +233,20 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
         resolution: result.claim_draft.requested_resolution,
       });
 
-      const confidencePct = result.final_assessment?.confidence_score !== undefined
-        ? Math.round(
-            result.final_assessment.confidence_score <= 1
-              ? result.final_assessment.confidence_score * 100
-              : result.final_assessment.confidence_score
-          )
-        : 50;
+      const evidenceConfidence = evaluateClaimEvidenceConfidence(result.final_assessment);
+      const displayProductName = formatProductDisplayName(activeProduct.brand, activeProduct.name);
 
       // Initial chat greeting emphasizing evidence rigor
       setChatMessages([
         {
           role: "assistant",
-          content: `I've analyzed your ${activeProduct.name} using the enhanced 5-point Claim Adjudication framework.
-- **Standing**: ${result.claim_status.replace("_", " ").toUpperCase()} (${confidencePct}% confidence)
-- **Policy Evidence**: All cited clauses cite uploaded document pages; unverified clauses are labeled AI interpretations.
-- **Coverage Tiers**: Confirmed coverage, potential coverage, potential exclusions (which are never equated with automatic rejection), and unknown information are separated.
-- **Safety**: Safe actions exclude opening appliances and forbid return shipping prior to RMA authorization.
+          content: `I've analyzed your ${displayProductName} using the 5-point Claim Adjudication framework.
+- **Standing**: ${result.claim_status.replace("_", " ").toUpperCase()} (${evidenceConfidence.label} — ${evidenceConfidence.explanation})
+- **Policy Evidence**: Cited clauses reference verified uploaded warranty document pages; unverified items stay in Unknown Information.
+- **Coverage Tiers**: Confirmed coverage, potential coverage, potential exclusions (never treated as automatic rejection), and unknown information are separated.
+- **Safety**: Safe actions exclude opening appliances and advise waiting for written provider authorization before shipping.
 
-Review the evidence and identified information gaps below. Warranty decisions remain with the provider.`,
+Review and approve the editable letter before external use. Warranty decisions remain solely with the provider.`,
         },
       ]);
     } catch (err: unknown) {
@@ -301,6 +300,7 @@ Review the evidence and identified information gaps below. Warranty decisions re
   };
 
   const handleCopyDraft = () => {
+    if (!userApprovedDraft) return;
     const textToCopy = `Subject: ${editableDraft.subject}\nTo: ${editableDraft.recipient}\n\n${editableDraft.body}\n\nRequested Resolution: ${editableDraft.resolution}`;
     navigator.clipboard.writeText(textToCopy);
     setCopied(true);
@@ -308,13 +308,15 @@ Review the evidence and identified information gaps below. Warranty decisions re
   };
 
   const handleDownloadDraft = () => {
-    const textToSave = `========================================================\nWARRANTYWISE AI - FORMAL CONSUMER CLAIM NOTICE\n========================================================\n\nSubject: ${editableDraft.subject}\nRecipient: ${editableDraft.recipient}\nDate Generated: ${new Date().toLocaleDateString()}\n\nProduct: ${activeProduct?.name} (${activeProduct?.brand} ${activeProduct?.model})\nSerial Number: ${activeProduct?.serialNumber}\nPurchase Date: ${activeProduct?.purchaseDate} (${activeProduct?.retailer})\n\n--------------------------------------------------------\nCLAIM BODY\n--------------------------------------------------------\n${editableDraft.body}\n\n--------------------------------------------------------\nREQUESTED RESOLUTION\n--------------------------------------------------------\n${editableDraft.resolution}\n\n--------------------------------------------------------\nEVIDENCE ATTACHMENT CHECKLIST\n--------------------------------------------------------\n${(analysis?.evidence_checklist || []).map((e) => `[${e.status.toUpperCase()}] ${e.item} - ${e.reason}`).join("\n")}\n\nGenerated with WarrantyWise AI Copilot.`;
+    if (!userApprovedDraft) return;
+    const displayProductName = formatProductDisplayName(activeProduct?.brand, activeProduct?.name);
+    const textToSave = `========================================================\nWARRANTYWISE AI - FORMAL CONSUMER CLAIM NOTICE\n========================================================\n\nSubject: ${editableDraft.subject}\nRecipient: ${editableDraft.recipient}\nDate Generated: ${new Date().toLocaleDateString()}\n\nProduct: ${displayProductName}${activeProduct?.model ? ` (${activeProduct.model})` : ""}\nSerial Number: ${activeProduct?.serialNumber || "Not provided"}\nPurchase Date: ${activeProduct?.purchaseDate || "Not provided"}${activeProduct?.retailer ? ` (${activeProduct.retailer})` : ""}\n\n--------------------------------------------------------\nCLAIM BODY\n--------------------------------------------------------\n${editableDraft.body}\n\n--------------------------------------------------------\nREQUESTED RESOLUTION\n--------------------------------------------------------\n${editableDraft.resolution}\n\n--------------------------------------------------------\nEVIDENCE ATTACHMENT CHECKLIST\n--------------------------------------------------------\n${(analysis?.evidence_checklist || []).map((e) => `[${e.status.toUpperCase()}] ${e.item} - ${e.reason}`).join("\n")}\n\nGenerated with WarrantyWise AI Copilot.`;
 
     const blob = new Blob([textToSave], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Warranty_Claim_${activeProduct?.brand}_${activeProduct?.model}.txt`;
+    a.download = `Warranty_Claim_${activeProduct?.brand || "Product"}_${activeProduct?.model || "Draft"}.txt`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -330,10 +332,10 @@ Review the evidence and identified information gaps below. Warranty decisions re
       id: `claim_${Date.now()}`,
       productId: activeProduct.id,
       userId: user.id,
-      title: claimTitle || editableDraft.subject || `${activeProduct.name} Claim`,
+      title: claimTitle || editableDraft.subject || `${formatProductDisplayName(activeProduct.brand, activeProduct.name)} Claim`,
       reportedProblem,
       problemDate,
-      symptoms: selectedSymptoms.length > 0 ? selectedSymptoms : [reportedProblem],
+      symptoms: selectedSymptoms,
       previousRepairs,
       physicalDamage,
       status: analysis.claim_status,
@@ -346,7 +348,7 @@ Review the evidence and identified information gaps below. Warranty decisions re
         requested_resolution: editableDraft.resolution,
         legal_basis_summary: analysis.claim_draft.legal_basis_summary,
       },
-      userApproved: true,
+      userApproved: userApprovedDraft,
       submissionDate: new Date().toISOString(),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -426,7 +428,7 @@ Review the evidence and identified information gaps below. Warranty decisions re
           <div className="text-[10px] font-bold uppercase tracking-wider text-purple-700 flex items-center gap-1">
             <UserCheck className="w-3.5 h-3.5" /> 5. Final Assessment
           </div>
-          <div className="text-[11px] text-slate-600">Confidence meter & mandatory human verification check.</div>
+          <div className="text-[11px] text-slate-600">Evidence completeness & mandatory user verification check.</div>
         </div>
       </div>
 
@@ -740,14 +742,17 @@ Review the evidence and identified information gaps below. Warranty decisions re
                   <span>Formal Claim Letter Draft</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Evidence-grounded RMA request ready to send to manufacturer or retailer.
+                  Review, edit, and approve this evidence-grounded letter before copying or sending to a manufacturer or retailer.
                 </p>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
                 <button
+                  type="button"
                   onClick={handleCopyDraft}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  disabled={!userApprovedDraft}
+                  title={!userApprovedDraft ? "Approve this draft below before copying for external use" : "Copy claim letter"}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {copied ? (
                     <>
@@ -762,13 +767,17 @@ Review the evidence and identified information gaps below. Warranty decisions re
                   )}
                 </button>
                 <button
+                  type="button"
                   onClick={handleDownloadDraft}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  disabled={!userApprovedDraft}
+                  title={!userApprovedDraft ? "Approve this draft below before exporting for external use" : "Download .txt letter"}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download .txt</span>
                 </button>
                 <button
+                  type="button"
                   onClick={handleSaveToVault}
                   disabled={isSavingClaim}
                   className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
@@ -782,6 +791,18 @@ Review the evidence and identified information gaps below. Warranty decisions re
                 </button>
               </div>
             </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={userApprovedDraft}
+                onChange={(e) => setUserApprovedDraft(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded accent-blue-600 shrink-0 cursor-pointer"
+              />
+              <span>
+                <strong className="font-semibold">User Approval Required:</strong> I have reviewed and verified all product details, reported symptoms, and document references in this editable draft before copying, downloading, or sending externally.
+              </span>
+            </label>
 
             {saveClaimError && (
               <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-xs flex items-center gap-2">

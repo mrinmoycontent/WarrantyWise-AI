@@ -21,6 +21,7 @@ import {
   Plus,
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
+import { formatProductDisplayName } from "../utils/productFormat.ts";
 import type { ProductItem, WarrantyRecord } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
@@ -42,7 +43,11 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
   );
 
   useEffect(() => {
-    if (!products.find((p) => p.id === selectedProductId) && products.length > 0) {
+    if (products.length === 0) {
+      if (selectedProductId !== "") setSelectedProductId("");
+      return;
+    }
+    if (!products.find((p) => p.id === selectedProductId)) {
       setSelectedProductId(products[0].id);
     }
   }, [products, selectedProductId]);
@@ -124,7 +129,7 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  <span>{p.brand} {p.name.slice(0, 24)}</span>
+                  <span>{formatProductDisplayName(p.brand, p.name).slice(0, 28)}</span>
                 </button>
               );
             })}
@@ -195,11 +200,8 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                     <span>Parts Covered</span>
                   </div>
                   <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                    {warranty.partsCoverage || "Original manufacturer replacement components included."}
+                    {warranty.partsCoverage || "Not specified in the saved warranty record."}
                   </p>
-                  <div className="text-[11px] text-slate-400">
-                    Includes internal hardware and manufacturing defects under ordinary consumer use.
-                  </div>
                 </div>
 
                 {/* Labor Coverage */}
@@ -209,11 +211,8 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                     <span>Labor & Service</span>
                   </div>
                   <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                    {warranty.labourCoverage || "Authorized technician bench time covered."}
+                    {warranty.labourCoverage || "Not specified in the saved warranty record."}
                   </p>
-                  <div className="text-[11px] text-slate-400">
-                    No diagnostic fee assessed if confirmed as manufacturer defect at authorized facility.
-                  </div>
                 </div>
 
                 {/* Special Policy */}
@@ -223,11 +222,8 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                     <span>Special Coverage Clauses</span>
                   </div>
                   <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                    {warranty.specialCoverage || "No special coverage details were provided in the uploaded warranty information."}
+                    {warranty.specialCoverage || "No special coverage details were provided in the saved warranty information."}
                   </p>
-                  <div className="text-[11px] text-slate-400">
-                    Includes express return authorization policies or battery retention guarantees.
-                  </div>
                 </div>
               </div>
 
@@ -240,25 +236,37 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                       Known Policy Exclusions & Pitfalls ({warranty.exclusions?.length || 0})
                     </h3>
                   </div>
-                  <span className="text-xs text-slate-400">Extracted from official terms</span>
+                  {(warranty.exclusions?.length || 0) === 0 ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                      NOT FOUND
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">Extracted from saved warranty terms</span>
+                  )}
                 </div>
 
-                <div className="grid sm:grid-cols-2 gap-3">
-                  {(warranty.exclusions || []).map((exclusion, index) => (
-                    <div
-                      key={index}
-                      className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200/80 flex items-start gap-3"
-                    >
-                      <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="text-xs font-bold text-rose-950">{exclusion}</div>
-                        <div className="text-[11px] text-rose-700 mt-0.5">
-                          Potential exclusion clause — not an automatic rejection under consumer rights law.
+                {(warranty.exclusions || []).length === 0 ? (
+                  <p className="text-xs text-slate-500 italic">
+                    No exclusions identified in the saved warranty document. No generic manufacturer exclusions have been invented.
+                  </p>
+                ) : (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {(warranty.exclusions || []).map((exclusion, index) => (
+                      <div
+                        key={index}
+                        className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200/80 flex items-start gap-3"
+                      >
+                        <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="text-xs font-bold text-rose-950">{exclusion}</div>
+                          <div className="text-[11px] text-rose-700 mt-0.5">
+                            Potential exclusion clause — not an automatic rejection under consumer rights law.
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Claim Procedure & Contacts */}

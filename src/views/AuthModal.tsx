@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { X, ShieldCheck, User, Mail, CheckCircle2, LogIn, LogOut } from "lucide-react";
 import { auth } from "../services/firebase.ts";
-import { saveUserProfile, getUserProfile } from "../services/storageService.ts";
+import { saveUserProfileAsync, getUserProfile } from "../services/storageService.ts";
 import { useAuth } from "../context/AuthContext.tsx";
 import type { UserProfile } from "../types/warranty.ts";
 
@@ -23,11 +23,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   currentUser,
   onUserUpdated,
 }) => {
-  const { signInWithGoogle, signOut, user: authUser } = useAuth();
+  const { signInWithGoogle, signOut, updateProfile } = useAuth();
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [email, setEmail] = useState(currentUser.email);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDisplayName(currentUser.displayName);
+      setEmail(currentUser.email);
+      setError(null);
+    }
+  }, [isOpen, currentUser.displayName, currentUser.email]);
 
   if (!isOpen) return null;
 
@@ -61,16 +69,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated: UserProfile = {
-      ...currentUser,
-      displayName,
-      email,
-    };
-    saveUserProfile(updated);
-    onUserUpdated(updated);
-    onClose();
+    setError(null);
+    if (!auth.currentUser) {
+      setError("Please sign in with Google first to update and save account profile settings.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const updated: UserProfile = {
+        ...currentUser,
+        displayName: displayName.trim() || currentUser.displayName,
+        email: email.trim() || currentUser.email,
+      };
+      await saveUserProfileAsync(updated);
+      await updateProfile(updated);
+      onUserUpdated(updated);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save profile changes.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const isAuthenticatedWithFirebase = Boolean(auth.currentUser);

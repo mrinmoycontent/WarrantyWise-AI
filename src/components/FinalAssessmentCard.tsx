@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "./StatusBadge.tsx";
 import { PolicyCitationCard } from "./PolicyCitationCard.tsx";
+import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import type { FinalAssessment } from "../types/warranty.ts";
 
 interface FinalAssessmentCardProps {
@@ -31,31 +32,24 @@ export const FinalAssessmentCard: React.FC<FinalAssessmentCardProps> = ({
     overall_reasoning,
     supporting_clauses = [],
     evidence_gaps = [],
-    confidence_score = 75,
     uncertainty_factors = [],
     requires_human_verification,
     human_verification_reasons = [],
   } = finalAssessment;
 
-  // Determine meter styling
-  const confidenceColor =
-    confidence_score >= 80
-      ? "bg-emerald-500 text-emerald-700"
-      : confidence_score >= 60
-      ? "bg-blue-500 text-blue-700"
-      : "bg-amber-500 text-amber-700";
+  const evidenceConfidence = evaluateClaimEvidenceConfidence(finalAssessment);
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-7 shadow-xs space-y-6">
-      {/* Header with Assessment Status & Confidence */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-200 gap-4">
+      {/* Header with Assessment Status & Evidence Confidence */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between pb-4 border-b border-slate-200 gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
               Module 2 Adjudication Result
             </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <h3 className="text-lg sm:text-xl font-extrabold text-slate-950">
               Final Claim Assessment
             </h3>
@@ -63,27 +57,21 @@ export const FinalAssessmentCard: React.FC<FinalAssessmentCardProps> = ({
           </div>
         </div>
 
-        {/* Confidence Meter */}
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 min-w-[200px]">
-          <div className="flex items-center justify-between text-xs font-semibold mb-1">
+        {/* Evidence Confidence Badge (Not Claim Approval Probability) */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 sm:max-w-[300px]">
+          <div className="flex items-center justify-between gap-3 text-xs font-semibold mb-1.5">
             <span className="text-slate-600 flex items-center gap-1.5">
               <TrendingUp className="w-3.5 h-3.5 text-blue-600" />
-              Evaluation Confidence
+              Evidence Confidence
             </span>
-            <span className="font-mono font-bold text-slate-900">{confidence_score}%</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${evidenceConfidence.badgeClass}`}
+            >
+              {evidenceConfidence.label}
+            </span>
           </div>
-          <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${confidenceColor}`}
-              style={{ width: `${Math.max(10, Math.min(100, confidence_score))}%` }}
-            />
-          </div>
-          <div className="text-[10px] text-slate-400 mt-1">
-            {confidence_score >= 80
-              ? "High evidentiary alignment with policy"
-              : confidence_score >= 60
-              ? "Moderate alignment; clarifications suggested"
-              : "Conditional assessment; evidentiary gaps present"}
+          <div className="text-[11px] text-slate-600 leading-relaxed">
+            {evidenceConfidence.explanation}
           </div>
         </div>
       </div>
@@ -145,7 +133,7 @@ export const FinalAssessmentCard: React.FC<FinalAssessmentCardProps> = ({
             <span>Identified Evidence Gaps</span>
           </div>
           <p className="text-[11px] text-slate-500">
-            Information that would strengthen claim approval odds if obtained:
+            Information that would help clarify coverage applicability if obtained:
           </p>
           {evidence_gaps.length === 0 ? (
             <div className="text-emerald-700 font-medium text-[11px]">

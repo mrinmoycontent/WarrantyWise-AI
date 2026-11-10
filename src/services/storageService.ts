@@ -755,6 +755,13 @@ export function markNotificationAsRead(notifId: string): void {
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
   const notifications = getNotifications().map((n) => (n.id === notifId ? { ...n, read: true } : n));
   localStorage.setItem(key, JSON.stringify(notifications));
+  const target = notifications.find((n) => n.id === notifId);
+  if (target && auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === target.userId) {
+    const path = `users/${target.userId}/notifications/${target.id}`;
+    setDoc(doc(db, "users", target.userId, "notifications", target.id), stripUndefinedFields(target), { merge: true }).catch(
+      (err) => handleFirestoreError(err, OperationType.WRITE, path)
+    );
+  }
   notifyListeners();
 }
 
@@ -762,6 +769,17 @@ export function markAllNotificationsAsRead(): void {
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
   const notifications = getNotifications().map((n) => ({ ...n, read: true }));
   localStorage.setItem(key, JSON.stringify(notifications));
+  if (auth.currentUser && !isDemoModeActive()) {
+    const uid = auth.currentUser.uid;
+    notifications
+      .filter((n) => n.userId === uid)
+      .forEach((n) => {
+        const path = `users/${uid}/notifications/${n.id}`;
+        setDoc(doc(db, "users", uid, "notifications", n.id), stripUndefinedFields(n), { merge: true }).catch(
+          (err) => handleFirestoreError(err, OperationType.WRITE, path)
+        );
+      });
+  }
   notifyListeners();
 }
 
@@ -775,6 +793,14 @@ export function isDuplicateProduct(
     return { isDuplicate: false };
   }
   const cleanSerial = serialNumber.trim().toLowerCase();
+  if (
+    cleanSerial === "pending-serial" ||
+    cleanSerial === "pending-verification" ||
+    cleanSerial === "n/a" ||
+    cleanSerial === "none"
+  ) {
+    return { isDuplicate: false };
+  }
   const cleanBrand = brand?.trim().toLowerCase();
 
   const products = getProducts();
@@ -782,7 +808,14 @@ export function isDuplicateProduct(
     if (excludeProductId && p.id === excludeProductId) return false;
     if (!p.serialNumber) return false;
     const pSerial = p.serialNumber.trim().toLowerCase();
-    if (pSerial === "pending-serial" || pSerial === "n/a" || pSerial === "none") return false;
+    if (
+      pSerial === "pending-serial" ||
+      pSerial === "pending-verification" ||
+      pSerial === "n/a" ||
+      pSerial === "none"
+    ) {
+      return false;
+    }
     const sameSerial = pSerial === cleanSerial;
     if (!sameSerial) return false;
     if (cleanBrand && p.brand) {

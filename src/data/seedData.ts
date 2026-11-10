@@ -259,7 +259,7 @@ export const sampleClaims: ClaimRecord[] = [
     copilotAnalysis: {
       claim_status: "potentially_covered",
       summary:
-        "High probability of warranty coverage. Motor pulsing after filter wash indicates either a faulty pressure differential sensor or internal motor PCB failure, which are recognized latent manufacturing issues under Dyson's 2-Year Limited Warranty.",
+        "Documented symptoms and 2-year warranty dates align with manufacturer defect coverage for internal sensor or motor PCB issues under Dyson's 2-Year Limited Warranty (final decision rests with provider inspection).",
       warranty_validity: "valid",
       coverage_assessment: {
         confirmed_coverage: [

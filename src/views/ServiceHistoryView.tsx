@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
-import { Wrench, Plus, CheckCircle2, X } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { Wrench, Plus, CheckCircle2, X, AlertTriangle, Loader2 } from "lucide-react";
 import { saveServiceRecordAsync } from "../services/storageService.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
+import { formatProductDisplayName } from "../utils/productFormat.ts";
 import type { ServiceRecord, ProductItem } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
@@ -31,20 +32,36 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
   const [coveredUnderWarranty, setCoveredUnderWarranty] = useState(false);
   const [technicianNotes, setTechnicianNotes] = useState("");
   const [workOrderNumber, setWorkOrderNumber] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (products.length === 0) {
+      setProductId("");
+      return;
+    }
+    if (!products.some((p) => p.id === productId)) {
+      setProductId(products[0].id);
+    }
+  }, [products, productId]);
 
   const getProduct = (prodId: string) => products.find((p) => p.id === prodId);
 
   const handleAddService = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const selectedProduct = getProduct(productId);
     if (!selectedProduct || !serviceProvider.trim()) return;
+
+    setIsSubmitting(true);
+    setSubmitError(null);
 
     const newRecord: ServiceRecord = {
       id: `serv_${Date.now()}`,
       productId,
       userId: selectedProduct.userId,
       serviceDate,
-      serviceProvider,
+      serviceProvider: serviceProvider.trim(),
       serviceType,
       partsReplaced: partsReplacedText.split(",").map((s) => s.trim()).filter(Boolean),
       cost: Number(cost) || 0,
@@ -55,12 +72,21 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    await saveServiceRecordAsync(newRecord);
-    setModalOpen(false);
-    // Reset form
-    setServiceProvider("");
-    setTechnicianNotes("");
-    setCoveredUnderWarranty(false);
+    try {
+      await saveServiceRecordAsync(newRecord);
+      setModalOpen(false);
+      // Reset form
+      setServiceProvider("");
+      setPartsReplacedText("");
+      setCost(0);
+      setWorkOrderNumber("");
+      setTechnicianNotes("");
+      setCoveredUnderWarranty(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Could not save service record. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -80,14 +106,30 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
         </div>
 
         <button
-          onClick={() => setModalOpen(true)}
+          onClick={() => {
+            setSubmitError(null);
+            setModalOpen(true);
+          }}
           disabled={products.length === 0}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Log Service Entry</span>
         </button>
       </div>
+
+      {products.length === 0 && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-blue-900">
+          <span>Register a product first before recording a maintenance or repair entry.</span>
+          <button
+            onClick={() => onNavigate("add-product")}
+            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Product</span>
+          </button>
+        </div>
+      )}
 
       {services.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
@@ -185,7 +227,7 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
                 >
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.brand} {p.name}
+                      {formatProductDisplayName(p.brand, p.name)}
                     </option>
                   ))}
                 </select>
@@ -262,24 +304,33 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
                   className="rounded text-blue-600 focus:ring-blue-500"
                 />
                 <label htmlFor="covCheck" className="font-semibold text-slate-700 cursor-pointer">
-                  Covered 100% under warranty ($0 consumer cost)
+                  Covered under warranty (no out-of-pocket consumer charge)
                 </label>
               </div>
             </div>
+
+            {submitError && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{submitError}</span>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold"
+                disabled={isSubmitting}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
-                Save Record
+                {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isSubmitting ? "Saving..." : "Save Record"}</span>
               </button>
             </div>
           </form>

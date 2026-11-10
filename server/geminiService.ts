@@ -993,6 +993,24 @@ Respond as WarrantyWise AI Claim Copilot. Be helpful, professional, evidence-foc
   };
 }
 
+function formatProductTitle(brand?: string | null, name?: string | null): string {
+  const cleanName = (name || "").trim();
+  const cleanBrand = (brand || "").trim();
+  if (!cleanName) return cleanBrand || "Product";
+  if (!cleanBrand) return cleanName;
+  const lowerName = cleanName.toLowerCase();
+  const lowerBrand = cleanBrand.toLowerCase();
+  if (
+    lowerName === lowerBrand ||
+    lowerName.startsWith(`${lowerBrand} `) ||
+    lowerName.startsWith(`${lowerBrand}-`) ||
+    lowerName.startsWith(`${lowerBrand}/`)
+  ) {
+    return cleanName;
+  }
+  return `${cleanBrand} ${cleanName}`;
+}
+
 function cleanNullableString(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -1010,21 +1028,22 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
   const evidence = Array.isArray(data.evidence)
     ? data.evidence.filter((item) => item && typeof item.source_quote === "string" && item.source_quote.trim())
     : [];
+  const normalizeWs = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
   const evidenceText = evidence.map((item) => item.source_quote).join(" ");
   const normalizedEvidence = (fieldNames: string[]) =>
     evidence.filter((item) => fieldNames.includes(String(item.field || "").toLowerCase()));
   const supportedText = (value: unknown, fieldNames: string[]) => {
     const cleaned = cleanNullableString(value);
     if (!cleaned) return null;
-    const quotes = normalizedEvidence(fieldNames).map((item) => item.source_quote || "");
-    return quotes.some((quote) => quote.toLowerCase().includes(cleaned.toLowerCase())) ? cleaned : null;
+    const quotes = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
+    return quotes.some((quote) => quote.includes(normalizeWs(cleaned))) ? cleaned : null;
   };
   const supportedList = (values: unknown, fieldNames: string[]) => {
     if (!Array.isArray(values)) return [];
-    const quotes = normalizedEvidence(fieldNames).map((item) => item.source_quote || "");
+    const quotes = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
     return values.filter((value) => {
       const cleaned = cleanNullableString(value);
-      return Boolean(cleaned && quotes.some((quote) => quote.toLowerCase().includes(cleaned.toLowerCase())));
+      return Boolean(cleaned && quotes.some((quote) => quote.includes(normalizeWs(cleaned))));
     });
   };
 
@@ -1146,18 +1165,23 @@ function sanitizeClaimAnalysis(
 ): ClaimCopilotAnalysis {
   const warranty = request.warranty;
   const policyText = String(warranty?.policyTermsExcerpt || "").trim();
-  const sourceName = request.supportingDocuments?.[0] || "User-provided warranty record";
+  const providedNames = Array.isArray(request.supportingDocuments) ? request.supportingDocuments.filter(Boolean) : [];
+  const purchaseDocs = providedNames.filter((name) => /\((invoice|receipt)\)|invoice|receipt/i.test(name));
+  const policyDocs = providedNames.filter((name) =>
+    /\((warranty_card|warranty_booklet|extended_contract)\)|warranty|policy|booklet/i.test(name)
+  );
+  const policySourceName = policyDocs[0] || "Supplied warranty record";
   const containsPolicyText = Boolean(policyText);
   const actualExclusions = Array.isArray(warranty?.exclusions) ? warranty!.exclusions.filter(Boolean) : [];
-  const actualConditions = Array.isArray(warranty?.conditions) ? warranty!.conditions.filter(Boolean) : [];
   const warrantyEnd = warranty?.endDate ? new Date(warranty.endDate) : null;
   const dateValid = Boolean(warrantyEnd && !Number.isNaN(warrantyEnd.getTime()));
   const validity: ClaimCopilotAnalysis["warranty_validity"] =
     !dateValid ? "insufficient_information" :
     warrantyEnd!.getTime() < Date.now() ? "expired" : "valid";
 
+  const normalizeWs = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
   const verifiedQuote = (quote?: string) =>
-    Boolean(quote && policyText && policyText.toLowerCase().includes(quote.trim().toLowerCase()));
+    Boolean(quote && policyText && normalizeWs(policyText).includes(normalizeWs(quote)));
 
   const verifiedCoverage = (analysis.coverage_assessment?.confirmed_coverage || [])
     .filter((item) => verifiedQuote(item.supporting_clause?.exact_supporting_text))
@@ -1165,7 +1189,7 @@ function sanitizeClaimAnalysis(
       ...item,
       supporting_clause: {
         ...item.supporting_clause,
-        document_name: sourceName,
+        document_name: item.supporting_clause?.document_name || policySourceName,
         is_verified_clause: true,
         source_type: "uploaded_document" as const,
       },
@@ -1177,7 +1201,7 @@ function sanitizeClaimAnalysis(
       ...item,
       supporting_clause: {
         ...item.supporting_clause!,
-        document_name: sourceName,
+        document_name: item.supporting_clause?.document_name || policySourceName,
         is_verified_clause: true,
         source_type: "uploaded_document" as const,
       },
@@ -1191,7 +1215,7 @@ function sanitizeClaimAnalysis(
       cited_clause: containsPolicyText && verifiedQuote(modelItem?.cited_clause?.exact_supporting_text)
         ? {
             ...modelItem!.cited_clause!,
-            document_name: sourceName,
+            document_name: modelItem!.cited_clause?.document_name || policySourceName,
             is_verified_clause: true,
             source_type: "uploaded_document" as const,
           }
@@ -1252,18 +1276,23 @@ function sanitizeClaimAnalysis(
     },
   ];
 
-  const providedNames = request.supportingDocuments || [];
   const evidenceChecklist: EvidenceChecklistItem[] = [
     {
-      item: "Purchase invoice",
-      status: providedNames.some((name) => /invoice|receipt|purchase/i.test(name)) ? "provided" : "recommended",
-      reason: "Useful to confirm the purchase date, seller and product identity.",
+      item: "Purchase invoice (proof of purchase)",
+      status: purchaseDocs.length > 0 ? "provided" : "recommended",
+      reason: purchaseDocs.length > 0
+        ? `Attached invoice evidence: ${purchaseDocs.join(", ")}. Confirms purchase details only (not policy coverage clauses).`
+        : "Useful to confirm the purchase date, seller and product identity.",
       required_by_policy: false,
     },
     {
-      item: "Manufacturer warranty document",
+      item: "Manufacturer warranty document (policy terms)",
       status: containsPolicyText ? "provided" : "recommended",
-      reason: containsPolicyText ? "Warranty text was supplied for this assessment." : "Needed to verify the actual coverage terms and exclusions.",
+      reason: containsPolicyText
+        ? `Warranty policy evidence supplied (${policySourceName}).`
+        : policyDocs.length > 0
+          ? `Warranty document attached (${policyDocs.join(", ")}), though full clause text excerpt is not yet stored.`
+          : "Needed to verify written coverage terms, duration, and exclusions.",
       required_by_policy: false,
     },
   ];
@@ -1274,12 +1303,33 @@ function sanitizeClaimAnalysis(
       ? "The purchase and product information can be reviewed, but the full warranty policy was not supplied. Claim eligibility is therefore unknown."
       : "The supplied warranty information has been reviewed against the reported issue. This is an evidence-based preliminary assessment, not a provider decision.";
 
-  const claimBody = [
+  const cleanedPrimaryIssue = String(request.reportedProblem || "").trim();
+  const uniqueSymptoms: string[] = [];
+  for (const sym of Array.isArray(request.symptoms) ? request.symptoms : []) {
+    const cleanSym = String(sym || "").trim();
+    if (!cleanSym) continue;
+    if (!uniqueSymptoms.some((existing) => existing.toLowerCase() === cleanSym.toLowerCase())) {
+      uniqueSymptoms.push(cleanSym);
+    }
+  }
+  const additionalSymptoms = uniqueSymptoms.filter(
+    (sym) => sym.toLowerCase() !== cleanedPrimaryIssue.toLowerCase()
+  );
+
+  const policyCitationLines = verifiedCoverage.map((item) => {
+    const c = item.supporting_clause;
+    const pagePart = c.page_number ? ` (Page ${c.page_number})` : "";
+    return `- ${c.document_name}${pagePart}: "${c.exact_supporting_text}"`;
+  });
+
+  const displayTitle = formatProductTitle(request.product.brand, request.product.name);
+
+  const claimBodyLines: string[] = [
     "Dear Customer Support Team,",
     "",
     "I would like to request an assessment of the following product issue under any applicable warranty.",
     "",
-    `Product: ${request.product.name || "Not provided"}`,
+    `Product: ${displayTitle}`,
     `Brand: ${request.product.brand || "Not provided"}`,
     `Model: ${request.product.model || "Not provided"}`,
     `Serial number: ${request.product.serialNumber || "Not provided"}`,
@@ -1287,19 +1337,38 @@ function sanitizeClaimAnalysis(
     `Retailer: ${request.product.retailer || "Not provided"}`,
     `Issue date: ${request.problemDate || "Not provided"}`,
     "",
-    "Issue reported:",
-    request.reportedProblem,
-    "",
-    "Symptoms selected:",
-    ...request.symptoms.map((symptom) => `- ${symptom}`),
+    "Primary issue reported:",
+    cleanedPrimaryIssue || "Not provided",
+  ];
+
+  if (additionalSymptoms.length > 0) {
+    claimBodyLines.push("", "Additional symptoms selected:", ...additionalSymptoms.map((symptom) => `- ${symptom}`));
+  }
+
+  if (purchaseDocs.length > 0 || policyDocs.length > 0 || policyCitationLines.length > 0) {
+    claimBodyLines.push("", "Supporting records referenced:");
+    if (purchaseDocs.length > 0) {
+      claimBodyLines.push(`- Purchase invoice record: ${purchaseDocs.join(", ")}`);
+    }
+    if (policyDocs.length > 0) {
+      claimBodyLines.push(`- Warranty document record: ${policyDocs.join(", ")}`);
+    }
+    if (policyCitationLines.length > 0) {
+      claimBodyLines.push("Referenced warranty text:", ...policyCitationLines);
+    }
+  }
+
+  claimBodyLines.push(
     "",
     "Please confirm the applicable warranty terms, whether an inspection is required, and the next steps. I can provide the purchase invoice and any additional evidence requested.",
     "",
     "Please provide written return or collection instructions before I dispatch the product.",
     "",
     "Regards,",
-    "Customer",
-  ].join("\n");
+    "Customer"
+  );
+
+  const claimBody = claimBodyLines.join("\n");
 
   const finalAssessment: FinalAssessment = {
     status,
@@ -1355,7 +1424,7 @@ function sanitizeClaimAnalysis(
     recommended_actions: safeActions,
     evidence_checklist: evidenceChecklist,
     claim_draft: {
-      subject: `Warranty assessment request: ${request.product.brand} ${request.product.name}`,
+      subject: `Warranty assessment request: ${displayTitle}`,
       recipient_type: "Manufacturer or warranty provider support",
       body: claimBody,
       evidence_attachments_list: providedNames,

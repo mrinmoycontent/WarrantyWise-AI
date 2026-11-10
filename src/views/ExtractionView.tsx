@@ -38,6 +38,14 @@ import {
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
+import {
+  CameraCaptureModal,
+  shouldUseNativeMobileCapture,
+} from "../components/CameraCaptureModal.tsx";
+import {
+  buildExtractionEvidenceSummary,
+  evaluateFieldEvidence,
+} from "../utils/evidenceStatus.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
 import type {
   DocumentExtractionResult,
@@ -68,6 +76,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   const [extraction, setExtraction] = useState<DocumentExtractionResult | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
 
   // Editable form state after extraction
   const [editableProduct, setEditableProduct] = useState({
@@ -177,7 +186,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         activeFileName
       );
 
-      setProcessingStep("Validating field confidence and evidence citations...");
+      setProcessingStep("Validating field evidence status and document quotes...");
       await new Promise((r) => setTimeout(r, 400));
 
       setExtraction(result);
@@ -241,6 +250,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
 
   const handleSaveVerifiedProduct = async () => {
+    if (isSaving) return;
     if (!editableProduct.name.trim()) {
       setError("Product name is required.");
       return;
@@ -355,10 +365,24 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     }
   };
 
-  const isLowConfidence = (field: string) => {
-    if (!extraction?.field_confidence) return false;
-    const score = extraction.field_confidence[field];
-    return typeof score === "number" && score < 0.85;
+  const getFieldEvidenceStatus = (field: string, value: unknown) => {
+    if (!extraction) return null;
+    return evaluateFieldEvidence(field, field, value, extraction);
+  };
+
+  const evidenceSummary = extraction ? buildExtractionEvidenceSummary(extraction) : [];
+  const duplicateCheck =
+    editableProduct.serial_number.trim().length >= 4
+      ? isDuplicateProduct(editableProduct.serial_number, editableProduct.brand)
+      : { isDuplicate: false };
+
+  const handleUseCameraClick = () => {
+    setError(null);
+    if (shouldUseNativeMobileCapture()) {
+      cameraInputRef.current?.click();
+    } else {
+      setIsCameraModalOpen(true);
+    }
   };
 
   return (
@@ -391,14 +415,20 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
           <input
             type="file"
             ref={fileInputRef}
-            onChange={(e) => e.target.files?.[0] && handleFileSelection(e.target.files[0])}
+            onChange={(e) => {
+              if (e.target.files?.[0]) handleFileSelection(e.target.files[0]);
+              e.target.value = "";
+            }}
             accept="image/jpeg,image/png,image/webp,application/pdf"
             className="hidden"
           />
           <input
             type="file"
             ref={cameraInputRef}
-            onChange={(e) => e.target.files?.[0] && handleFileSelection(e.target.files[0])}
+            onChange={(e) => {
+              if (e.target.files?.[0]) handleFileSelection(e.target.files[0]);
+              e.target.value = "";
+            }}
             accept="image/*"
             capture="environment"
             className="hidden"
@@ -412,18 +442,20 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             {fileName ? fileName : "Upload Invoice or Warranty Document"}
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md mx-auto">
-            Drag and drop JPEG, PNG, WEBP, or PDF. You can also capture photos directly from your phone camera.
+            Drag and drop PDF, JPG, JPEG, PNG, or WEBP. Use your desktop webcam or mobile rear camera to scan paper receipts directly.
           </p>
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer"
             >
               Select File from Device
             </button>
             <button
-              onClick={() => cameraInputRef.current?.click()}
+              type="button"
+              onClick={handleUseCameraClick}
               className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-200 transition-colors flex items-center gap-2 cursor-pointer"
             >
               <Camera className="w-4 h-4 text-slate-600" />
@@ -583,6 +615,19 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             </div>
           )}
 
+          {/* Duplicate Serial Warning */}
+          {duplicateCheck.isDuplicate && duplicateCheck.existingProduct && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Potential Duplicate Product Detected: </span>
+                <span>
+                  Serial number <span className="font-mono font-semibold">{editableProduct.serial_number}</span> already exists in your vault ({duplicateCheck.existingProduct.name}). Verify before saving to avoid duplicate records.
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Two-Column Form & Evidence Inspector */}
           <div className="grid lg:grid-cols-3 gap-6">
             {/* Left Column: Editable Product & Warranty Data (2 Cols) */}
@@ -601,9 +646,12 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Product Name
-                      {isLowConfidence("product_name") && (
-                        <span className="ml-2 text-amber-600 font-bold">(Review)</span>
-                      )}
+                      {(() => {
+                        const st = getFieldEvidenceStatus("product_name", editableProduct.name)?.status;
+                        return st === "LOW EVIDENCE" || st === "MEDIUM EVIDENCE" ? (
+                          <span className="ml-2 text-amber-700 font-bold">({st})</span>
+                        ) : null;
+                      })()}
                     </label>
                     <input
                       type="text"
@@ -636,9 +684,12 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Serial Number
-                      {isLowConfidence("serial_number") && (
-                        <span className="ml-2 text-amber-600 font-bold">(Low Confidence)</span>
-                      )}
+                      {(() => {
+                        const st = getFieldEvidenceStatus("serial_number", editableProduct.serial_number)?.status;
+                        return st === "LOW EVIDENCE" || st === "NOT FOUND" ? (
+                          <span className="ml-2 text-amber-700 font-bold">({st})</span>
+                        ) : null;
+                      })()}
                     </label>
                     <input
                       type="text"
@@ -779,51 +830,64 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Identified Exclusions ({editableWarranty.exclusions.length})
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-700">
+                        Identified Exclusions ({editableWarranty.exclusions.length})
+                      </label>
+                      {editableWarranty.exclusions.length === 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                          NOT FOUND
+                        </span>
+                      )}
+                    </div>
                     <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                      {editableWarranty.exclusions.map((ex, idx) => (
-                        <div key={idx} className="flex items-center gap-2 text-slate-700">
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                          <span>{ex}</span>
-                        </div>
-                      ))}
+                      {editableWarranty.exclusions.length === 0 ? (
+                        <p className="text-slate-500 italic">
+                          No exclusions identified in the uploaded document.
+                        </p>
+                      ) : (
+                        editableWarranty.exclusions.map((ex, idx) => (
+                          <div key={idx} className="flex items-center gap-2 text-slate-700">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                            <span>{ex}</span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Right Column: Evidence Citations & Field Confidence */}
+            {/* Right Column: Evidence Citations & Extraction Evidence Status */}
             <div className="space-y-6">
-              {/* Confidence Ratings */}
-              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3">
-                  Field-Level AI Confidence
-                </h4>
+              {/* Extraction Evidence Status */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Extraction Evidence Status
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Reflects document evidence support per field, not claim approval probability.
+                  </p>
+                </div>
                 <div className="space-y-2.5">
-                  {Object.entries(extraction.field_confidence).map(([field, score]) => {
-                    const pct = Math.round(score * 100);
-                    const isHigh = pct >= 90;
-                    const isMed = pct >= 75 && pct < 90;
-                    return (
-                      <div key={field} className="text-xs">
-                        <div className="flex justify-between text-slate-600 mb-1">
-                          <span className="capitalize">{field.replace(/_/g, " ")}</span>
-                          <span className="font-mono font-semibold">{pct}%</span>
-                        </div>
-                        <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              isHigh ? "bg-emerald-500" : isMed ? "bg-blue-500" : "bg-amber-500"
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                  {evidenceSummary.map((entry) => (
+                    <div
+                      key={entry.field}
+                      className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800">{entry.label}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${entry.badgeClass}`}
+                        >
+                          {entry.status}
+                        </span>
                       </div>
-                    );
-                  })}
+                      <p className="text-[11px] text-slate-500 leading-snug">{entry.reason}</p>
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -872,6 +936,15 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
           </div>
         </div>
       )}
+
+      <CameraCaptureModal
+        isOpen={isCameraModalOpen}
+        title="Scan Document with Camera"
+        subtitle="Capture a sharp image of your purchase invoice, receipt, or warranty card."
+        onClose={() => setIsCameraModalOpen(false)}
+        onCapture={handleFileSelection}
+        onChooseFileInstead={() => fileInputRef.current?.click()}
+      />
     </div>
   );
 };
