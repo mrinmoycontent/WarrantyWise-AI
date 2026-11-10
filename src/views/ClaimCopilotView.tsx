@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   ShieldCheck,
@@ -13,17 +13,18 @@ import {
   Check,
   Download,
   Send,
-  HelpCircle,
-  Clock,
-  ArrowRight,
   Save,
   CheckCircle2,
   Info,
   ShieldAlert,
   UserCheck,
+  Package,
+  Plus,
+  Loader2,
+  RefreshCw,
 } from "lucide-react";
-import { runClaimCopilotApi, chatCopilotApi } from "../services/apiClient.ts";
-import { saveClaim, getUserProfile } from "../services/storageService.ts";
+import { runClaimCopilotApi, chatCopilotApi, formatExtractionError } from "../services/apiClient.ts";
+import { saveClaimAsync, getUserProfile } from "../services/storageService.ts";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
@@ -33,6 +34,8 @@ import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import type {
   ProductItem,
   WarrantyRecord,
+  UploadedDocument,
+  ServiceRecord,
   ClaimCopilotAnalysis,
   ClaimRecord,
   UserProfile,
@@ -42,7 +45,12 @@ import type { NavView } from "../components/Sidebar.tsx";
 interface ClaimCopilotViewProps {
   products: ProductItem[];
   warranties: WarrantyRecord[];
+  documents?: UploadedDocument[];
+  serviceHistory?: ServiceRecord[];
   selectedProduct?: ProductItem;
+  isLoadingProducts?: boolean;
+  productsLoadError?: string | null;
+  onRefreshProducts?: () => Promise<unknown>;
   user: UserProfile;
   onNavigate: (view: NavView) => void;
   onClaimSaved?: (claim: ClaimRecord) => void;
@@ -51,18 +59,21 @@ interface ClaimCopilotViewProps {
 export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   products,
   warranties,
+  documents = [],
+  serviceHistory = [],
   selectedProduct,
+  isLoadingProducts = false,
+  productsLoadError = null,
+  onRefreshProducts,
   user,
   onNavigate,
   onClaimSaved,
 }) => {
-  // Current active product
+  // Controlled active product ID
   const [activeProductId, setActiveProductId] = useState<string>(
-    selectedProduct?.id || (products.length > 0 ? products[0].id : "")
+    () => selectedProduct?.id || (products.length > 0 ? products[0].id : "")
   );
-
-  const activeProduct = products.find((p) => p.id === activeProductId);
-  const activeWarranty = warranties.find((w) => w.productId === activeProductId);
+  const lastSyncedExternalIdRef = useRef<string | undefined>(selectedProduct?.id);
 
   // Form input state
   const [reportedProblem, setReportedProblem] = useState("");
@@ -71,7 +82,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   );
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [previousRepairs, setPreviousRepairs] = useState("");
-  const [physicalDamage, setPhysicalDamage] = useState("");
+  const [physicalDamage, setPhysicalDamage] = useState("None");
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,7 +103,67 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   const [chatInput, setChatInput] = useState("");
   const [isChatSending, setIsChatSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [isSavingClaim, setIsSavingClaim] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveClaimError, setSaveClaimError] = useState<string | null>(null);
+  const [isRefreshingProducts, setIsRefreshingProducts] = useState(false);
+
+  const resetAssessmentState = () => {
+    setAnalysis(null);
+    setChatMessages([]);
+    setError(null);
+    setSavedSuccess(false);
+    setSaveClaimError(null);
+    setClaimTitle("");
+    setEditableDraft({ subject: "", recipient: "", body: "", resolution: "" });
+  };
+
+  // Sync when selectedProduct prop updates from another view (ProductsView, AddProductView, etc.)
+  useEffect(() => {
+    const incomingId = selectedProduct?.id;
+    if (incomingId && incomingId !== lastSyncedExternalIdRef.current) {
+      if (products.some((p) => p.id === incomingId)) {
+        lastSyncedExternalIdRef.current = incomingId;
+        if (incomingId !== activeProductId) {
+          setActiveProductId(incomingId);
+          resetAssessmentState();
+        }
+      }
+    } else if (!incomingId) {
+      lastSyncedExternalIdRef.current = undefined;
+    }
+  }, [selectedProduct?.id, products, activeProductId]);
+
+  // Sync when products arrive asynchronously from Firestore or when a selected product is deleted
+  useEffect(() => {
+    if (products.length === 0) {
+      if (activeProductId !== "") {
+        setActiveProductId("");
+        resetAssessmentState();
+      }
+      return;
+    }
+
+    const activeStillExists = products.some((p) => p.id === activeProductId);
+    if (!activeStillExists) {
+      const nextId =
+        selectedProduct?.id && products.some((p) => p.id === selectedProduct.id)
+          ? selectedProduct.id
+          : products[0].id;
+      setActiveProductId(nextId);
+      resetAssessmentState();
+    }
+  }, [products, activeProductId, selectedProduct?.id]);
+
+  const activeProduct = products.find((p) => p.id === activeProductId);
+  const activeWarranty = warranties.find((w) => w.productId === activeProductId);
+  const activeDocuments = documents.filter((d) => d.productId === activeProductId);
+  const activeServiceHistory = serviceHistory.filter((s) => s.productId === activeProductId);
+
+  const handleSelectProductChange = (newProductId: string) => {
+    setActiveProductId(newProductId);
+    resetAssessmentState();
+  };
 
   // Common quick symptom tags
   const symptomPresets = [
@@ -133,6 +204,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
     setIsEvaluating(true);
     setError(null);
     setSavedSuccess(false);
+    setSaveClaimError(null);
 
     try {
       const result = await runClaimCopilotApi({
@@ -144,6 +216,8 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
           selectedSymptoms.length > 0 ? selectedSymptoms : [reportedProblem],
         previousRepairs,
         physicalDamage,
+        supportingDocuments: activeDocuments.map((d) => `${d.fileName} (${d.documentType})`),
+        serviceHistory: activeServiceHistory,
       });
 
       setAnalysis(result);
@@ -155,12 +229,20 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
         resolution: result.claim_draft.requested_resolution,
       });
 
+      const confidencePct = result.final_assessment?.confidence_score !== undefined
+        ? Math.round(
+            result.final_assessment.confidence_score <= 1
+              ? result.final_assessment.confidence_score * 100
+              : result.final_assessment.confidence_score
+          )
+        : 50;
+
       // Initial chat greeting emphasizing evidence rigor
       setChatMessages([
         {
           role: "assistant",
           content: `I've analyzed your ${activeProduct.name} using the enhanced 5-point Claim Adjudication framework.
-- **Standing**: ${result.claim_status.replace("_", " ").toUpperCase()} (${result.final_assessment?.confidence_score || 80}% confidence)
+- **Standing**: ${result.claim_status.replace("_", " ").toUpperCase()} (${confidencePct}% confidence)
 - **Policy Evidence**: All cited clauses cite uploaded document pages; unverified clauses are labeled AI interpretations.
 - **Coverage Tiers**: Confirmed coverage, potential coverage, potential exclusions (which are never equated with automatic rejection), and unknown information are separated.
 - **Safety**: Safe actions exclude opening appliances and forbid return shipping prior to RMA authorization.
@@ -170,8 +252,7 @@ Review the evidence and identified information gaps below. Warranty decisions re
       ]);
     } catch (err: unknown) {
       console.error("Claim copilot error:", err);
-      const msg = err instanceof Error ? err.message : "Failed to run Copilot";
-      setError(msg);
+      setError(formatExtractionError(err));
     } finally {
       setIsEvaluating(false);
     }
@@ -238,14 +319,18 @@ Review the evidence and identified information gaps below. Warranty decisions re
     URL.revokeObjectURL(url);
   };
 
-  const handleSaveToVault = () => {
-    if (!activeProduct || !analysis) return;
+  const handleSaveToVault = async () => {
+    if (!activeProduct || !analysis || isSavingClaim) return;
+
+    setIsSavingClaim(true);
+    setSaveClaimError(null);
+    setSavedSuccess(false);
 
     const newClaim: ClaimRecord = {
       id: `claim_${Date.now()}`,
       productId: activeProduct.id,
       userId: user.id,
-      title: claimTitle || editableDraft.subject,
+      title: claimTitle || editableDraft.subject || `${activeProduct.name} Claim`,
       reportedProblem,
       problemDate,
       symptoms: selectedSymptoms.length > 0 ? selectedSymptoms : [reportedProblem],
@@ -267,10 +352,31 @@ Review the evidence and identified information gaps below. Warranty decisions re
       updatedAt: new Date().toISOString(),
     };
 
-    saveClaim(newClaim);
-    setSavedSuccess(true);
-    if (onClaimSaved) {
-      onClaimSaved(newClaim);
+    try {
+      await saveClaimAsync(newClaim);
+      setSavedSuccess(true);
+      if (onClaimSaved) {
+        onClaimSaved(newClaim);
+      }
+    } catch (err) {
+      console.error("Failed to save claim draft:", err);
+      setSaveClaimError(
+        err instanceof Error ? err.message : "Failed to save claim to your account. Please retry."
+      );
+    } finally {
+      setIsSavingClaim(false);
+    }
+  };
+
+  const handleManualRefreshProducts = async () => {
+    if (!onRefreshProducts || isRefreshingProducts) return;
+    setIsRefreshingProducts(true);
+    try {
+      await onRefreshProducts();
+    } catch {
+      // handled in storageService state
+    } finally {
+      setIsRefreshingProducts(false);
     }
   };
 
@@ -325,32 +431,110 @@ Review the evidence and identified information gaps below. Warranty decisions re
       </div>
 
       {/* Product Selector Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
-            Select Product:
-          </label>
-          <select
-            value={activeProductId}
-            onChange={(e) => {
-              setActiveProductId(e.target.value);
-              setAnalysis(null);
-            }}
-            className="px-3 py-1.5 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-blue-600"
-          >
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.brand} {p.name} ({p.model})
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+        {isLoadingProducts && products.length === 0 ? (
+          <div className="flex items-center gap-3 py-2 text-xs font-medium text-slate-600">
+            <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+            <span>Loading your registered products from your account...</span>
+          </div>
+        ) : productsLoadError && products.length === 0 ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-1">
+            <div className="flex items-center gap-2.5 text-xs text-rose-800 font-medium">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{productsLoadError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onRefreshProducts && (
+                <button
+                  type="button"
+                  onClick={handleManualRefreshProducts}
+                  disabled={isRefreshingProducts}
+                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingProducts ? "animate-spin" : ""}`} />
+                  <span>Retry</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate("add-product")}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Product</span>
+              </button>
+            </div>
+          </div>
+        ) : products.length === 0 ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-1">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+                <Package className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-slate-900">
+                  No registered products yet. Add a product before starting a warranty claim.
+                </p>
+                <p className="text-xs text-slate-500">
+                  Register your hardware manually or scan an invoice to associate warranty evidence with this claim.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("add-product")}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Product</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 w-full lg:w-auto">
+              <label
+                htmlFor="claim-product-select"
+                className="text-xs font-bold text-slate-700 whitespace-nowrap shrink-0"
+              >
+                Select Product:
+              </label>
+              <select
+                id="claim-product-select"
+                aria-label="Select Product"
+                value={activeProductId}
+                onChange={(e) => handleSelectProductChange(e.target.value)}
+                className="w-full sm:w-auto min-w-[280px] md:min-w-[380px] min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-xl hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 cursor-pointer"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.brand ? ` — ${p.brand}` : ""}
+                    {p.model ? ` (${p.model})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        {activeProduct && (
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span>S/N: <span className="font-mono text-slate-800">{activeProduct.serialNumber}</span></span>
-            <span aria-hidden="true">·</span>
-            <StatusBadge status={activeProduct.status} size="sm" />
+            {activeProduct && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-600">
+                <span>
+                  S/N: <span className="font-mono font-semibold text-slate-800">{activeProduct.serialNumber || "Not provided"}</span>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <StatusBadge status={activeProduct.status} size="sm" />
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>
+                  Warranty:{" "}
+                  <span className="font-semibold text-slate-800">
+                    {activeWarranty?.provider || "Pending / Not attached"}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>
+                  Docs: <span className="font-semibold text-slate-800">{activeDocuments.length}</span>
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -456,13 +640,13 @@ Review the evidence and identified information gaps below. Warranty decisions re
         <div className="pt-2 flex justify-end">
           <button
             onClick={handleRunCopilot}
-            disabled={isEvaluating}
-            className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-md shadow-blue-500/20 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+            disabled={isEvaluating || !activeProduct}
+            className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-md shadow-blue-500/20 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isEvaluating ? (
               <>
                 <div className="w-4 h-4 border-2 border-white border-t-transparent animate-spin rounded-full"></div>
-                <span>Adjudicating with Gemini 3.8 Flash...</span>
+                <span>Adjudicating with Gemini Flash...</span>
               </>
             ) : (
               <>
@@ -586,13 +770,25 @@ Review the evidence and identified information gaps below. Warranty decisions re
                 </button>
                 <button
                   onClick={handleSaveToVault}
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  disabled={isSavingClaim}
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Save to Claim Vault</span>
+                  {isSavingClaim ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isSavingClaim ? "Saving..." : "Save to Claim Vault"}</span>
                 </button>
               </div>
             </div>
+
+            {saveClaimError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>{saveClaimError}</span>
+              </div>
+            )}
 
             {savedSuccess && (
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs flex items-center gap-2">

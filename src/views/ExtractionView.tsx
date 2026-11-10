@@ -241,7 +241,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
 
   const handleSaveVerifiedProduct = async () => {
-    if (!editableProduct.name) {
+    if (!editableProduct.name.trim()) {
       setError("Product name is required.");
       return;
     }
@@ -256,6 +256,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       const productId = `prod_${Date.now()}`;
       const warrantyId = `warr_${Date.now()}`;
       const docId = `doc_${Date.now()}`;
+      const effectiveUserId = user.id || "usr_guest";
       const hasWarrantyDetails = Boolean(
         editableWarranty.provider.trim() ||
         editableWarranty.duration_months > 0 ||
@@ -269,35 +270,44 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       );
 
       let storagePath = "";
-      if (file && user.id && !isDemoModeActive()) {
-        const uploadRes = await uploadDocumentToStorage(user.id, file, docId);
+      if (file && effectiveUserId && !isDemoModeActive()) {
+        const uploadRes = await uploadDocumentToStorage(effectiveUserId, file, docId);
         storagePath = uploadRes.storagePath;
       }
 
       const newProduct: ProductItem = {
         id: productId,
-        userId: user.id,
-        name: editableProduct.name,
-        brand: editableProduct.brand,
-        model: editableProduct.model,
-        serialNumber: editableProduct.serial_number || "PENDING-VERIFICATION",
+        userId: effectiveUserId,
+        name: editableProduct.name.trim(),
+        brand: editableProduct.brand.trim(),
+        model: editableProduct.model.trim(),
+        serialNumber: editableProduct.serial_number.trim() || "PENDING-VERIFICATION",
         category: editableProduct.category,
         purchaseDate: editableProduct.purchase_date,
         retailer: editableProduct.retailer,
         purchasePrice: Number(editableProduct.price) || 0,
-        currency: editableProduct.currency,
+        currency: editableProduct.currency || "INR",
         invoiceNumber: editableProduct.invoice_number,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status: "active", // dynamically computed below
-        warrantyId: hasWarrantyDetails ? warrantyId : undefined,
+        ...(hasWarrantyDetails ? { warrantyId } : {}),
         documentIds: [docId],
       };
+
+      const serviceContacts = extraction?.warranty?.service_contacts
+        ? {
+            ...(extraction.warranty.service_contacts.phone ? { phone: extraction.warranty.service_contacts.phone } : {}),
+            ...(extraction.warranty.service_contacts.email ? { email: extraction.warranty.service_contacts.email } : {}),
+            ...(extraction.warranty.service_contacts.portal_url ? { portalUrl: extraction.warranty.service_contacts.portal_url } : {}),
+            ...(extraction.warranty.service_contacts.physical_address ? { address: extraction.warranty.service_contacts.physical_address } : {}),
+          }
+        : {};
 
       const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
         id: warrantyId,
         productId: productId,
-        userId: user.id,
+        userId: effectiveUserId,
         provider: editableWarranty.provider.trim(),
         warrantyType: editableWarranty.type,
         durationMonths: Number(editableWarranty.duration_months) || 0,
@@ -309,12 +319,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         conditions: editableWarranty.conditions,
         claimProcedure: editableWarranty.claim_procedure,
         requiredDocuments: extraction?.warranty.required_documents || [],
-        serviceContacts: {
-          phone: extraction?.warranty.service_contacts?.phone || undefined,
-          email: extraction?.warranty.service_contacts?.email || undefined,
-          portalUrl: extraction?.warranty.service_contacts?.portal_url || undefined,
-          address: extraction?.warranty.service_contacts?.physical_address || undefined,
-        },
+        serviceContacts,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       } : null;
@@ -323,21 +328,21 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
       const newDocument: UploadedDocument = {
         id: docId,
-        userId: user.id,
+        userId: effectiveUserId,
         productId: productId,
         fileName: fileName || "Invoice.jpg",
         fileSize: file?.size || 250000,
         mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
         fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
-        storagePath: storagePath || undefined,
         documentType: extraction?.document_type || "invoice",
         uploadedAt: new Date().toISOString(),
-        extractionResult: extraction || undefined,
         verifiedByUser: true,
+        ...(storagePath ? { storagePath } : {}),
+        ...(extraction ? { extractionResult: extraction } : {}),
       };
 
-      if (newWarranty) await saveWarrantyAsync(newWarranty);
       await saveProductAsync(finalProduct);
+      if (newWarranty) await saveWarrantyAsync(newWarranty);
       await saveDocumentAsync(newDocument);
 
       setIsSaving(false);

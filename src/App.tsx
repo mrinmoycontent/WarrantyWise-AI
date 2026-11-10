@@ -30,6 +30,9 @@ import {
   subscribeToStore,
   isDemoModeActive,
   setDemoMode,
+  isProductsLoading,
+  getProductsSyncError,
+  refreshProductsFromCloud,
 } from "./services/storageService.ts";
 import { checkServerHealth } from "./services/apiClient.ts";
 import type {
@@ -45,7 +48,7 @@ import { AlertCircle, PowerOff } from "lucide-react";
 import { AuthProvider, useAuth } from "./context/AuthContext.tsx";
 
 function AppContent() {
-  const { user: authUser } = useAuth();
+  const { user: authUser, loading: authLoading } = useAuth();
   const [currentView, setCurrentView] = useState<NavView>("dashboard");
   const [user, setUser] = useState<UserProfile>(authUser || getUserProfile());
   const [products, setProducts] = useState<ProductItem[]>(getProducts());
@@ -54,10 +57,12 @@ function AppContent() {
   const [documents, setDocuments] = useState<UploadedDocument[]>(getDocuments());
   const [services, setServices] = useState<ServiceRecord[]>(getServiceHistory());
   const [notifications, setNotifications] = useState<NotificationRecord[]>(getNotifications());
-  const [selectedProductForClaim, setSelectedProductForClaim] = useState<ProductItem | undefined>();
+  const [selectedProductIdForClaim, setSelectedProductIdForClaim] = useState<string | undefined>();
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [geminiReady, setGeminiReady] = useState(true);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(isDemoModeActive());
+  const [productsLoading, setProductsLoading] = useState<boolean>(isProductsLoading());
+  const [productsSyncError, setProductsSyncError] = useState<string | null>(getProductsSyncError());
 
   // Sync user when auth state updates
   useEffect(() => {
@@ -76,9 +81,12 @@ function AppContent() {
     setServices(getServiceHistory());
     setNotifications(getNotifications());
     setIsDemoMode(isDemoModeActive());
+    setProductsLoading(isProductsLoading());
+    setProductsSyncError(getProductsSyncError());
   };
 
   useEffect(() => {
+    refreshState();
     const unsubscribe = subscribeToStore(refreshState);
     checkServerHealth().then((h) => {
       setGeminiReady(h.geminiConfigured);
@@ -87,17 +95,19 @@ function AppContent() {
   }, []);
 
   const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+  const selectedProductForClaim = products.find((p) => p.id === selectedProductIdForClaim);
 
   const handleSelectProduct = (prod: ProductItem) => {
-    setSelectedProductForClaim(prod);
+    setSelectedProductIdForClaim(prod.id);
   };
 
   const handleProductCreated = (prod: ProductItem) => {
     refreshState();
-    setSelectedProductForClaim(prod);
+    setSelectedProductIdForClaim(prod.id);
   };
 
   const handleToggleDemoMode = (active: boolean) => {
+    setSelectedProductIdForClaim(undefined);
     setDemoMode(active);
     setIsDemoMode(active);
     refreshState();
@@ -206,7 +216,12 @@ function AppContent() {
             <ClaimCopilotView
               products={products}
               warranties={warranties}
+              documents={documents}
+              serviceHistory={services}
               selectedProduct={selectedProductForClaim}
+              isLoadingProducts={authLoading || productsLoading}
+              productsLoadError={productsSyncError}
+              onRefreshProducts={refreshProductsFromCloud}
               user={user}
               onNavigate={setCurrentView}
             />

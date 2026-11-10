@@ -372,28 +372,31 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       const finalStartDate = commencementBasis === "pending_verification" ? "" : startDate;
       const finalEndDate = hasExplicitEndDate && commencementBasis !== "pending_verification" ? endDate : "";
 
-      // Extended Warranty Details object
+      const effectiveUserId = user.id || "usr_guest";
+
+      // Extended Warranty Details object (omit undefined properties for Firestore compatibility)
       let extendedDetails: ExtendedWarrantyDetails | undefined = undefined;
       if (hasExtendedWarranty && extendedProvider.trim()) {
         extendedDetails = {
           provider: extendedProvider.trim(),
-          policyNumber: extendedPolicyNumber.trim() || undefined,
           durationMonths: Number(extendedDurationMonths) || 0,
           startDate: extendedStartDate || "",
           endDate: extendedEndDate || "",
           coverageDetails: extendedCoverageDetails.trim(),
+          ...(extendedPolicyNumber.trim() ? { policyNumber: extendedPolicyNumber.trim() } : {}),
         };
       }
 
-      // Save all staged documents and collect their generated IDs
+      // 1. Upload binary attachments to Firebase Storage first so failed uploads abort before writing records
+      const preparedDocs: UploadedDocument[] = [];
       const savedDocIds: string[] = [];
       for (let idx = 0; idx < stagedDocuments.length; idx++) {
         const sDoc = stagedDocuments[idx];
         const docId = `doc_${Date.now()}_${idx}`;
-        let storagePath = "";
+        let storagePath: string | undefined;
 
-        if (sDoc.file && user.id && !isDemoModeActive()) {
-          const uploadRes = await uploadDocumentToStorage(user.id, sDoc.file, docId);
+        if (sDoc.file && effectiveUserId && !isDemoModeActive()) {
+          const uploadRes = await uploadDocumentToStorage(effectiveUserId, sDoc.file, docId);
           storagePath = uploadRes.storagePath;
         }
 
@@ -407,31 +410,40 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         const uploadedDoc: UploadedDocument = {
           id: docId,
           productId,
-          userId: user.id,
+          userId: effectiveUserId,
           fileName: sDoc.name,
           fileSize: sDoc.size,
           mimeType: sDoc.type,
           fileDataUrl: isDemoModeActive() ? sDoc.dataUrl : "",
-          storagePath: storagePath || undefined,
           documentType: docType,
           uploadedAt: new Date().toISOString(),
-          extractionResult: extractionResult || undefined,
           verifiedByUser: true,
+          ...(storagePath ? { storagePath } : {}),
+          ...(extractionResult ? { extractionResult } : {}),
         };
-        await saveDocumentAsync(uploadedDoc);
+        preparedDocs.push(uploadedDoc);
         savedDocIds.push(docId);
       }
 
-      // Create a warranty record only when the user supplied warranty information.
+      // 2. Create warranty record only when the user supplied warranty information
       const hasWarrantyDetails = Boolean(
         provider.trim() || Number(durationMonths) > 0 || finalStartDate || finalEndDate ||
         partsCoverage.trim() || labourCoverage.trim() || exclusions.length || conditions.length ||
         hasExtendedWarranty
       );
+      const serviceContacts = extractionResult?.warranty?.service_contacts
+        ? {
+            ...(extractionResult.warranty.service_contacts.phone ? { phone: extractionResult.warranty.service_contacts.phone } : {}),
+            ...(extractionResult.warranty.service_contacts.email ? { email: extractionResult.warranty.service_contacts.email } : {}),
+            ...(extractionResult.warranty.service_contacts.portal_url ? { portalUrl: extractionResult.warranty.service_contacts.portal_url } : {}),
+            ...(extractionResult.warranty.service_contacts.physical_address ? { address: extractionResult.warranty.service_contacts.physical_address } : {}),
+          }
+        : {};
+
       const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
         id: warrantyId,
         productId,
-        userId: user.id,
+        userId: effectiveUserId,
         provider: provider.trim(),
         warrantyType,
         durationMonths: Number(durationMonths) || 0,
@@ -444,23 +456,16 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         conditions,
         claimProcedure: "",
         requiredDocuments: stagedDocuments.map((d) => d.name),
-        serviceContacts: extractionResult?.warranty?.service_contacts
-          ? {
-              phone: extractionResult.warranty.service_contacts.phone || undefined,
-              email: extractionResult.warranty.service_contacts.email || undefined,
-              portalUrl: extractionResult.warranty.service_contacts.portal_url || undefined,
-              address: extractionResult.warranty.service_contacts.physical_address || undefined,
-            }
-          : {},
-        extendedWarranty: extendedDetails,
+        serviceContacts,
+        ...(extendedDetails ? { extendedWarranty: extendedDetails } : {}),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       } : null;
 
-      // Construct Product Item
+      // 3. Construct Product Item (never pass undefined warrantyId)
       const rawProduct: ProductItem = {
         id: productId,
-        userId: user.id,
+        userId: effectiveUserId,
         name: name.trim(),
         brand: brand.trim(),
         model: model.trim(),
@@ -474,15 +479,20 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status: "active", // dynamically computed by computeProductStatus
-        warrantyId: newWarranty ? warrantyId : undefined,
+        ...(newWarranty ? { warrantyId } : {}),
         documentIds: savedDocIds,
       };
 
       // Calculate dynamic warranty status using verified dates & terms
       const computedProduct = computeProductStatus(rawProduct, newWarranty ? [newWarranty] : []);
 
-      if (newWarranty) await saveWarrantyAsync(newWarranty);
+      // 4. Persist product FIRST to Firestore, then warranty & document metadata
       await saveProductAsync(computedProduct);
+      if (newWarranty) await saveWarrantyAsync(newWarranty);
+      for (const preparedDoc of preparedDocs) {
+        await saveDocumentAsync(preparedDoc);
+      }
+
       setIsSubmitting(false);
       onProductCreated(computedProduct);
       onNavigate("products");

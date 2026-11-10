@@ -15,7 +15,7 @@ import { db } from "../services/firebase.ts";
 import { auth, googleProvider } from "../services/firebase.ts";
 import {
   getUserProfile,
-  saveUserProfile,
+  cacheUserProfileLocally,
   saveUserProfileAsync,
 } from "../services/storageService.ts";
 import type { UserProfile } from "../types/warranty.ts";
@@ -82,7 +82,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                   : initialUser.expiryAlertThresholdDays,
               };
               setUser(loadedProfile);
-              saveUserProfile(loadedProfile);
+              cacheUserProfileLocally(loadedProfile);
             } else {
               // Initial user profile doc in Firestore
               await saveUserProfileAsync(initialUser).catch((err) => {

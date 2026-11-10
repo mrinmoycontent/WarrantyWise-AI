@@ -33,6 +33,7 @@ import {
   doc,
   setDoc,
   deleteDoc,
+  getDocs,
   onSnapshot,
   collection,
   Unsubscribe,
@@ -76,6 +77,60 @@ export function subscribeToStore(listener: Listener): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+let isSyncingProducts = false;
+let productsSyncError: string | null = null;
+
+export function isProductsLoading(): boolean {
+  if (isDemoModeActive()) return false;
+  return isSyncingProducts;
+}
+
+export function getProductsSyncError(): string | null {
+  if (isDemoModeActive()) return null;
+  return productsSyncError;
+}
+
+/** Recursively strips undefined values because Firestore rejects undefined properties. */
+export function stripUndefinedFields<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedFields(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        clean[k] = stripUndefinedFields(v);
+      }
+    }
+    return clean as T;
+  }
+  return value;
+}
+
+function upsertLocalRecord<T extends { id: string }>(storageKey: string, currentList: T[], item: T): void {
+  const next = [...currentList];
+  const index = next.findIndex((entry) => entry.id === item.id);
+  if (index >= 0) {
+    next[index] = item;
+  } else {
+    next.unshift(item);
+  }
+  localStorage.setItem(storageKey, JSON.stringify(next));
+}
+
+function removeLocalRecord<T extends { id: string }>(storageKey: string, currentList: T[], id: string): void {
+  const next = currentList.filter((entry) => entry.id !== id);
+  localStorage.setItem(storageKey, JSON.stringify(next));
+}
+
+function sortNewestFirst<T extends { createdAt?: string; updatedAt?: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const tA = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+    const tB = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+    return tB - tA;
+  });
 }
 
 // Demo Mode Management
@@ -152,6 +207,16 @@ export function getUserProfile(): UserProfile {
     expiryAlertThresholdDays: typeof cached.expiryAlertThresholdDays === "number" ? cached.expiryAlertThresholdDays : 30,
   };
   return defaultUser;
+}
+
+/** Updates only local browser cache for an authenticated profile loaded from Firestore. */
+export function cacheUserProfileLocally(user: UserProfile): void {
+  if (isDemoModeActive()) return;
+  const currentUid = auth.currentUser?.uid;
+  const targetId = currentUid || user.id;
+  localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
+  localStorage.setItem(`${STORAGE_KEYS.USER_PREFIX}${targetId}`, JSON.stringify(user));
+  notifyListeners();
 }
 
 export function saveUserProfile(user: UserProfile): void {
@@ -330,26 +395,65 @@ export function getProducts(): ProductItem[] {
   return [];
 }
 
-export function saveProduct(product: ProductItem): void {
+function normalizeProductForSave(product: ProductItem): ProductItem {
   const currentUserId = getActiveUserId();
-  const guaranteedProduct: ProductItem = {
+  return stripUndefinedFields({
     ...product,
     userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+    name: (product.name || "Untitled Product").trim().slice(0, 200),
+    brand: (product.brand || "").trim().slice(0, 100),
     updatedAt: new Date().toISOString(),
+  });
+}
+
+function normalizeWarrantyForSave(warranty: WarrantyRecord): WarrantyRecord {
+  const currentUserId = getActiveUserId();
+  return stripUndefinedFields({
+    ...warranty,
+    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+    provider: (warranty.provider || "").trim().slice(0, 150),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function normalizeClaimForSave(claim: ClaimRecord): ClaimRecord {
+  const currentUserId = getActiveUserId();
+  return stripUndefinedFields({
+    ...claim,
+    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+    title: (claim.title || "Warranty Claim Assessment").trim().slice(0, 250),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function normalizeDocumentForSave(docData: UploadedDocument): UploadedDocument {
+  const currentUserId = getActiveUserId();
+  const base: UploadedDocument = {
+    ...docData,
+    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+    fileName: (docData.fileName || "document").trim().slice(0, 255),
+    fileDataUrl: isDemoModeActive() ? (docData.fileDataUrl || "") : "",
   };
+  delete base.downloadUrl;
+  return stripUndefinedFields(base);
+}
 
-  const key = getKey(STORAGE_KEYS.PRODUCTS_PREFIX);
-  const products = getProducts();
-  const index = products.findIndex((p) => p.id === guaranteedProduct.id);
-  if (index >= 0) {
-    products[index] = guaranteedProduct;
-  } else {
-    products.unshift(guaranteedProduct);
-  }
+function normalizeServiceForSave(record: ServiceRecord): ServiceRecord {
+  const currentUserId = getActiveUserId();
+  return stripUndefinedFields({
+    ...record,
+    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
+  });
+}
 
-  localStorage.setItem(key, JSON.stringify(products));
+function saveProductLocally(guaranteedProduct: ProductItem): void {
+  upsertLocalRecord(getKey(STORAGE_KEYS.PRODUCTS_PREFIX), getProducts(), guaranteedProduct);
+}
 
-  // Sync to Cloud Firestore if authenticated
+export function saveProduct(product: ProductItem): void {
+  const guaranteedProduct = normalizeProductForSave(product);
+  saveProductLocally(guaranteedProduct);
+
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedProduct.userId) {
     const path = `users/${guaranteedProduct.userId}/products/${guaranteedProduct.id}`;
     setDoc(doc(db, "users", guaranteedProduct.userId, "products", guaranteedProduct.id), guaranteedProduct).catch(
@@ -362,26 +466,30 @@ export function saveProduct(product: ProductItem): void {
   notifyListeners();
 }
 
+function removeProductAndRelatedLocally(productId: string): void {
+  removeLocalRecord(getKey(STORAGE_KEYS.PRODUCTS_PREFIX), getProducts(), productId);
+  localStorage.setItem(
+    getKey(STORAGE_KEYS.WARRANTIES_PREFIX),
+    JSON.stringify(getWarranties().filter((w) => w.productId !== productId))
+  );
+  localStorage.setItem(
+    getKey(STORAGE_KEYS.CLAIMS_PREFIX),
+    JSON.stringify(getClaims().filter((c) => c.productId !== productId))
+  );
+  localStorage.setItem(
+    getKey(STORAGE_KEYS.DOCUMENTS_PREFIX),
+    JSON.stringify(getDocuments().filter((d) => d.productId !== productId))
+  );
+  localStorage.setItem(
+    getKey(STORAGE_KEYS.SERVICES_PREFIX),
+    JSON.stringify(getServiceHistory().filter((s) => s.productId !== productId))
+  );
+}
+
 export function deleteProduct(productId: string): void {
   const currentUserId = getActiveUserId();
-  const productKey = getKey(STORAGE_KEYS.PRODUCTS_PREFIX);
-  const products = getProducts().filter((p) => p.id !== productId);
-  localStorage.setItem(productKey, JSON.stringify(products));
+  removeProductAndRelatedLocally(productId);
 
-  // Remove linked warranty, claims, documents
-  const warrantyKey = getKey(STORAGE_KEYS.WARRANTIES_PREFIX);
-  const warranties = getWarranties().filter((w) => w.productId !== productId);
-  localStorage.setItem(warrantyKey, JSON.stringify(warranties));
-
-  const claimKey = getKey(STORAGE_KEYS.CLAIMS_PREFIX);
-  const claims = getClaims().filter((c) => c.productId !== productId);
-  localStorage.setItem(claimKey, JSON.stringify(claims));
-
-  const docKey = getKey(STORAGE_KEYS.DOCUMENTS_PREFIX);
-  const documents = getDocuments().filter((d) => d.productId !== productId);
-  localStorage.setItem(docKey, JSON.stringify(documents));
-
-  // Firestore sync delete
   if (auth.currentUser && !isDemoModeActive()) {
     const path = `users/${currentUserId}/products/${productId}`;
     deleteDoc(doc(db, "users", currentUserId, "products", productId)).catch((err) => {
@@ -419,25 +527,9 @@ export function getWarrantyForProduct(productId: string): WarrantyRecord | undef
 }
 
 export function saveWarranty(warranty: WarrantyRecord): void {
-  const currentUserId = getActiveUserId();
-  const guaranteedWarranty: WarrantyRecord = {
-    ...warranty,
-    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
-    updatedAt: new Date().toISOString(),
-  };
+  const guaranteedWarranty = normalizeWarrantyForSave(warranty);
+  upsertLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), guaranteedWarranty);
 
-  const key = getKey(STORAGE_KEYS.WARRANTIES_PREFIX);
-  const warranties = getWarranties();
-  const index = warranties.findIndex((w) => w.id === guaranteedWarranty.id);
-  if (index >= 0) {
-    warranties[index] = guaranteedWarranty;
-  } else {
-    warranties.unshift(guaranteedWarranty);
-  }
-
-  localStorage.setItem(key, JSON.stringify(warranties));
-
-  // Sync to Firestore
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedWarranty.userId) {
     const path = `users/${guaranteedWarranty.userId}/warranties/${guaranteedWarranty.id}`;
     setDoc(doc(db, "users", guaranteedWarranty.userId, "warranties", guaranteedWarranty.id), guaranteedWarranty).catch(
@@ -471,34 +563,7 @@ export function getClaims(): ClaimRecord[] {
   return [];
 }
 
-export function saveClaim(claim: ClaimRecord): void {
-  const currentUserId = getActiveUserId();
-  const guaranteedClaim: ClaimRecord = {
-    ...claim,
-    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
-    updatedAt: new Date().toISOString(),
-  };
-
-  const key = getKey(STORAGE_KEYS.CLAIMS_PREFIX);
-  const claims = getClaims();
-  const index = claims.findIndex((c) => c.id === guaranteedClaim.id);
-  if (index >= 0) {
-    claims[index] = guaranteedClaim;
-  } else {
-    claims.unshift(guaranteedClaim);
-  }
-
-  localStorage.setItem(key, JSON.stringify(claims));
-
-  // Sync to Firestore
-  if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedClaim.userId) {
-    const path = `users/${guaranteedClaim.userId}/claims/${guaranteedClaim.id}`;
-    setDoc(doc(db, "users", guaranteedClaim.userId, "claims", guaranteedClaim.id), guaranteedClaim).catch((err) => {
-      handleFirestoreError(err, OperationType.WRITE, path);
-    });
-  }
-
-  // Trigger in-app notification if new claim is ready
+function triggerClaimNotification(guaranteedClaim: ClaimRecord): void {
   addNotification({
     id: `notif_${Date.now()}`,
     userId: guaranteedClaim.userId,
@@ -512,7 +577,20 @@ export function saveClaim(claim: ClaimRecord): void {
     priority: "high",
     linkTarget: "claim-copilot",
   });
+}
 
+export function saveClaim(claim: ClaimRecord): void {
+  const guaranteedClaim = normalizeClaimForSave(claim);
+  upsertLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), guaranteedClaim);
+
+  if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedClaim.userId) {
+    const path = `users/${guaranteedClaim.userId}/claims/${guaranteedClaim.id}`;
+    setDoc(doc(db, "users", guaranteedClaim.userId, "claims", guaranteedClaim.id), guaranteedClaim).catch((err) => {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    });
+  }
+
+  triggerClaimNotification(guaranteedClaim);
   notifyListeners();
 }
 
@@ -554,42 +632,28 @@ export function getDocuments(): UploadedDocument[] {
 }
 
 export function saveDocument(docData: UploadedDocument): void {
-  const currentUserId = getActiveUserId();
-  const guaranteedDoc: UploadedDocument = {
-    ...docData,
-    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
-    // Only demo previews stay in localStorage. Real private files belong in Firebase Storage.
-    fileDataUrl: isDemoModeActive() ? (docData.fileDataUrl || "") : "",
-    downloadUrl: undefined,
-  };
-
-  const key = getKey(STORAGE_KEYS.DOCUMENTS_PREFIX);
-  const documents = getDocuments();
-  const index = documents.findIndex((d) => d.id === guaranteedDoc.id);
-  if (index >= 0) {
-    documents[index] = guaranteedDoc;
-  } else {
-    documents.unshift(guaranteedDoc);
-  }
-
-  localStorage.setItem(key, JSON.stringify(documents));
+  const guaranteedDoc = normalizeDocumentForSave(docData);
+  upsertLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), guaranteedDoc);
 
   // If linked to a product, also update product documentIds
   if (guaranteedDoc.productId) {
     const products = getProducts();
     const product = products.find((p) => p.id === guaranteedDoc.productId);
     if (product && !product.documentIds.includes(guaranteedDoc.id)) {
-      product.documentIds.push(guaranteedDoc.id);
-      saveProduct(product);
+      const updatedProd: ProductItem = {
+        ...product,
+        documentIds: [...product.documentIds, guaranteedDoc.id],
+      };
+      saveProduct(updatedProd);
     }
   }
 
   // Firestore sync (exclude large base64 fileDataUrl from Firestore to adhere to 1MB doc limits)
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedDoc.userId) {
-    const firestoreDocPayload = {
+    const firestoreDocPayload = stripUndefinedFields({
       ...guaranteedDoc,
       fileDataUrl: "",
-    };
+    });
     const path = `users/${guaranteedDoc.userId}/documents/${guaranteedDoc.id}`;
     setDoc(doc(db, "users", guaranteedDoc.userId, "documents", guaranteedDoc.id), firestoreDocPayload).catch((err) => {
       handleFirestoreError(err, OperationType.WRITE, path);
@@ -601,9 +665,7 @@ export function saveDocument(docData: UploadedDocument): void {
 
 export function deleteDocument(docId: string): void {
   const currentUserId = getActiveUserId();
-  const key = getKey(STORAGE_KEYS.DOCUMENTS_PREFIX);
-  const documents = getDocuments().filter((d) => d.id !== docId);
-  localStorage.setItem(key, JSON.stringify(documents));
+  removeLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), docId);
 
   if (auth.currentUser && !isDemoModeActive()) {
     const path = `users/${currentUserId}/documents/${docId}`;
@@ -637,22 +699,8 @@ export function getServiceHistory(): ServiceRecord[] {
 }
 
 export function saveServiceRecord(record: ServiceRecord): void {
-  const currentUserId = getActiveUserId();
-  const guaranteedRecord: ServiceRecord = {
-    ...record,
-    userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
-  };
-
-  const key = getKey(STORAGE_KEYS.SERVICES_PREFIX);
-  const records = getServiceHistory();
-  const index = records.findIndex((r) => r.id === guaranteedRecord.id);
-  if (index >= 0) {
-    records[index] = guaranteedRecord;
-  } else {
-    records.unshift(guaranteedRecord);
-  }
-
-  localStorage.setItem(key, JSON.stringify(records));
+  const guaranteedRecord = normalizeServiceForSave(record);
+  upsertLocalRecord(getKey(STORAGE_KEYS.SERVICES_PREFIX), getServiceHistory(), guaranteedRecord);
 
   // Sync to Firestore
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedRecord.userId) {
@@ -687,14 +735,15 @@ export function getNotifications(): NotificationRecord[] {
 }
 
 export function addNotification(notif: NotificationRecord): void {
+  const cleanNotif = stripUndefinedFields(notif);
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
   const notifications = getNotifications();
-  notifications.unshift(notif);
+  notifications.unshift(cleanNotif);
   localStorage.setItem(key, JSON.stringify(notifications));
 
-  if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === notif.userId) {
-    const path = `users/${notif.userId}/notifications/${notif.id}`;
-    setDoc(doc(db, "users", notif.userId, "notifications", notif.id), notif).catch((err) => {
+  if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === cleanNotif.userId) {
+    const path = `users/${cleanNotif.userId}/notifications/${cleanNotif.id}`;
+    setDoc(doc(db, "users", cleanNotif.userId, "notifications", cleanNotif.id), cleanNotif).catch((err) => {
       handleFirestoreError(err, OperationType.WRITE, path);
     });
   }
@@ -985,6 +1034,41 @@ export function exportAllDataJson(): string {
 // ==========================================
 let activeUnsubscribers: Unsubscribe[] = [];
 
+function logSnapshotError(operationType: OperationType, error: unknown): void {
+  const code = typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code || "unknown")
+    : "unknown";
+  console.error("WarrantyWise cloud sync error.", { operationType, code });
+}
+
+export async function refreshProductsFromCloud(): Promise<ProductItem[]> {
+  if (isDemoModeActive() || !auth.currentUser) {
+    return getProducts();
+  }
+  const uid = auth.currentUser.uid;
+  isSyncingProducts = true;
+  productsSyncError = null;
+  notifyListeners();
+
+  try {
+    const snap = await getDocs(collection(db, "users", uid, "products"));
+    const cloudProducts: ProductItem[] = [];
+    snap.forEach((d) => cloudProducts.push(d.data() as ProductItem));
+    const sorted = sortNewestFirst(cloudProducts);
+    localStorage.setItem(`${STORAGE_KEYS.PRODUCTS_PREFIX}${uid}`, JSON.stringify(sorted));
+    isSyncingProducts = false;
+    productsSyncError = null;
+    notifyListeners();
+    return getProducts();
+  } catch (err) {
+    isSyncingProducts = false;
+    productsSyncError = "Unable to load registered products from your cloud account.";
+    logSnapshotError(OperationType.GET, err);
+    notifyListeners();
+    throw err;
+  }
+}
+
 export function initializeFirestoreSync(_explicitUid?: string | null): void {
   // Test Firestore Connection on boot as mandated
   testConnection().then((connected) => {
@@ -999,11 +1083,17 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
     activeUnsubscribers = [];
 
     if (!firebaseUser) {
+      isSyncingProducts = false;
+      productsSyncError = null;
       notifyListeners();
       return;
     }
 
     const uid = firebaseUser.uid;
+    isSyncingProducts = true;
+    productsSyncError = null;
+    notifyListeners();
+
     const userProductsCol = collection(db, "users", uid, "products");
     const userWarrantiesCol = collection(db, "users", uid, "warranties");
     const userClaimsCol = collection(db, "users", uid, "claims");
@@ -1017,12 +1107,18 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
       (snapshot) => {
         const cloudProducts: ProductItem[] = [];
         snapshot.forEach((d) => cloudProducts.push(d.data() as ProductItem));
+        const sorted = sortNewestFirst(cloudProducts);
         const key = `${STORAGE_KEYS.PRODUCTS_PREFIX}${uid}`;
-        localStorage.setItem(key, JSON.stringify(cloudProducts));
+        localStorage.setItem(key, JSON.stringify(sorted));
+        isSyncingProducts = false;
+        productsSyncError = null;
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/products`);
+        isSyncingProducts = false;
+        productsSyncError = "Unable to retrieve registered products from your cloud account.";
+        logSnapshotError(OperationType.GET, error);
+        notifyListeners();
       }
     );
     activeUnsubscribers.push(unsubProducts);
@@ -1034,11 +1130,11 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         const cloudWarranties: WarrantyRecord[] = [];
         snapshot.forEach((d) => cloudWarranties.push(d.data() as WarrantyRecord));
         const key = `${STORAGE_KEYS.WARRANTIES_PREFIX}${uid}`;
-        localStorage.setItem(key, JSON.stringify(cloudWarranties));
+        localStorage.setItem(key, JSON.stringify(sortNewestFirst(cloudWarranties)));
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/warranties`);
+        logSnapshotError(OperationType.GET, error);
       }
     );
     activeUnsubscribers.push(unsubWarranties);
@@ -1050,29 +1146,32 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         const cloudClaims: ClaimRecord[] = [];
         snapshot.forEach((d) => cloudClaims.push(d.data() as ClaimRecord));
         const key = `${STORAGE_KEYS.CLAIMS_PREFIX}${uid}`;
-        localStorage.setItem(key, JSON.stringify(cloudClaims));
+        localStorage.setItem(key, JSON.stringify(sortNewestFirst(cloudClaims)));
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/claims`);
+        logSnapshotError(OperationType.GET, error);
       }
     );
     activeUnsubscribers.push(unsubClaims);
 
-    // 4. Documents Real-time Listener (Preserving preview dataUrl locally)
+    // 4. Documents Real-time Listener (Preserving preview dataUrl exclusion)
     const unsubDocs = onSnapshot(
       userDocsCol,
       (snapshot) => {
         const cloudDocs: UploadedDocument[] = [];
         snapshot.forEach((d) => cloudDocs.push(d.data() as UploadedDocument));
         const key = `${STORAGE_KEYS.DOCUMENTS_PREFIX}${uid}`;
-        // Never merge local base64 previews into real account records.
-        const safeCloudDocs = cloudDocs.map((cd) => ({ ...cd, fileDataUrl: "", downloadUrl: undefined }));
+        const safeCloudDocs = cloudDocs.map((cd) => {
+          const clean = { ...cd, fileDataUrl: "" };
+          delete clean.downloadUrl;
+          return clean;
+        });
         localStorage.setItem(key, JSON.stringify(safeCloudDocs));
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/documents`);
+        logSnapshotError(OperationType.GET, error);
       }
     );
     activeUnsubscribers.push(unsubDocs);
@@ -1088,7 +1187,7 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/services`);
+        logSnapshotError(OperationType.GET, error);
       }
     );
     activeUnsubscribers.push(unsubServices);
@@ -1104,12 +1203,10 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         notifyListeners();
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}/notifications`);
+        logSnapshotError(OperationType.GET, error);
       }
     );
     activeUnsubscribers.push(unsubNotifs);
-
-    notifyListeners();
   });
 }
 
@@ -1119,84 +1216,121 @@ initializeFirestoreSync();
 // ==========================================
 // ASYNC FIRESTORE API HELPERS
 // ==========================================
-export async function saveProductAsync(product: ProductItem): Promise<void> {
-  saveProduct(product);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/products/${product.id}`;
-    await setDoc(doc(db, "users", auth.currentUser.uid, "products", product.id), {
-      ...product,
-      userId: auth.currentUser.uid,
-      updatedAt: new Date().toISOString(),
-    });
+async function persistSubcollectionDoc(
+  collectionName: string,
+  docId: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  if (isDemoModeActive()) return;
+  if (!auth.currentUser) {
+    throw new Error("Authentication required. Please sign in with Google to save your data.");
   }
+  const uid = auth.currentUser.uid;
+  const path = `users/${uid}/${collectionName}/${docId}`;
+  try {
+    await setDoc(doc(db, "users", uid, collectionName, docId), stripUndefinedFields(payload));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+async function deleteSubcollectionDoc(collectionName: string, docId: string): Promise<void> {
+  if (isDemoModeActive()) return;
+  if (!auth.currentUser) {
+    throw new Error("Authentication required. Please sign in with Google to delete your data.");
+  }
+  const uid = auth.currentUser.uid;
+  const path = `users/${uid}/${collectionName}/${docId}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, collectionName, docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function saveProductAsync(product: ProductItem): Promise<void> {
+  const guaranteedProduct = normalizeProductForSave(product);
+  await persistSubcollectionDoc("products", guaranteedProduct.id, guaranteedProduct as unknown as Record<string, unknown>);
+  saveProductLocally(guaranteedProduct);
+  notifyListeners();
 }
 
 export async function deleteProductAsync(productId: string): Promise<void> {
-  deleteProduct(productId);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/products/${productId}`;
-    await deleteDoc(doc(db, "users", auth.currentUser.uid, "products", productId));
+  if (!isDemoModeActive()) {
+    if (!auth.currentUser) {
+      throw new Error("Authentication required. Please sign in with Google to delete your product.");
+    }
+    const linkedWarrantyIds = getWarranties().filter((w) => w.productId === productId).map((w) => w.id);
+    const linkedClaimIds = getClaims().filter((c) => c.productId === productId).map((c) => c.id);
+    const linkedDocIds = getDocuments().filter((d) => d.productId === productId).map((d) => d.id);
+    const linkedServiceIds = getServiceHistory().filter((s) => s.productId === productId).map((s) => s.id);
+
+    await deleteSubcollectionDoc("products", productId);
+    await Promise.all([
+      ...linkedWarrantyIds.map((id) => deleteSubcollectionDoc("warranties", id)),
+      ...linkedClaimIds.map((id) => deleteSubcollectionDoc("claims", id)),
+      ...linkedDocIds.map((id) => deleteSubcollectionDoc("documents", id)),
+      ...linkedServiceIds.map((id) => deleteSubcollectionDoc("services", id)),
+    ]);
   }
+  removeProductAndRelatedLocally(productId);
+  notifyListeners();
 }
 
 export async function saveWarrantyAsync(warranty: WarrantyRecord): Promise<void> {
-  saveWarranty(warranty);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/warranties/${warranty.id}`;
-    await setDoc(doc(db, "users", auth.currentUser.uid, "warranties", warranty.id), {
-      ...warranty,
-      userId: auth.currentUser.uid,
-      updatedAt: new Date().toISOString(),
-    });
-  }
+  const guaranteedWarranty = normalizeWarrantyForSave(warranty);
+  await persistSubcollectionDoc("warranties", guaranteedWarranty.id, guaranteedWarranty as unknown as Record<string, unknown>);
+  upsertLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), guaranteedWarranty);
+  notifyListeners();
 }
 
 export async function saveClaimAsync(claim: ClaimRecord): Promise<void> {
-  saveClaim(claim);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/claims/${claim.id}`;
-    await setDoc(doc(db, "users", auth.currentUser.uid, "claims", claim.id), {
-      ...claim,
-      userId: auth.currentUser.uid,
-      updatedAt: new Date().toISOString(),
-    });
-  }
+  const guaranteedClaim = normalizeClaimForSave(claim);
+  await persistSubcollectionDoc("claims", guaranteedClaim.id, guaranteedClaim as unknown as Record<string, unknown>);
+  upsertLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), guaranteedClaim);
+  triggerClaimNotification(guaranteedClaim);
+  notifyListeners();
 }
 
 export async function saveDocumentAsync(docData: UploadedDocument): Promise<void> {
-  saveDocument(docData);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const payload = {
-      ...docData,
-      userId: auth.currentUser.uid,
-      fileDataUrl: "",
-    };
-    await setDoc(doc(db, "users", auth.currentUser.uid, "documents", docData.id), payload);
+  const guaranteedDoc = normalizeDocumentForSave(docData);
+  const firestorePayload = stripUndefinedFields({
+    ...guaranteedDoc,
+    fileDataUrl: "",
+  });
+  await persistSubcollectionDoc("documents", guaranteedDoc.id, firestorePayload as unknown as Record<string, unknown>);
+  upsertLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), guaranteedDoc);
+
+  if (guaranteedDoc.productId) {
+    const product = getProducts().find((p) => p.id === guaranteedDoc.productId);
+    if (product && !product.documentIds.includes(guaranteedDoc.id)) {
+      const updatedProd: ProductItem = normalizeProductForSave({
+        ...product,
+        documentIds: [...product.documentIds, guaranteedDoc.id],
+      });
+      await persistSubcollectionDoc("products", updatedProd.id, updatedProd as unknown as Record<string, unknown>);
+      saveProductLocally(updatedProd);
+    }
   }
+
+  notifyListeners();
 }
 
 export async function saveServiceRecordAsync(service: ServiceRecord): Promise<void> {
-  saveServiceRecord(service);
-  if (auth.currentUser && !isDemoModeActive()) {
-    await setDoc(doc(db, "users", auth.currentUser.uid, "services", service.id), {
-      ...service,
-      userId: auth.currentUser.uid,
-    });
-  }
+  const guaranteedService = normalizeServiceForSave(service);
+  await persistSubcollectionDoc("services", guaranteedService.id, guaranteedService as unknown as Record<string, unknown>);
+  upsertLocalRecord(getKey(STORAGE_KEYS.SERVICES_PREFIX), getServiceHistory(), guaranteedService);
+  notifyListeners();
 }
 
 export async function deleteClaimAsync(claimId: string): Promise<void> {
-  deleteClaim(claimId);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/claims/${claimId}`;
-    await deleteDoc(doc(db, "users", auth.currentUser.uid, "claims", claimId));
-  }
+  await deleteSubcollectionDoc("claims", claimId);
+  removeLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), claimId);
+  notifyListeners();
 }
 
 export async function deleteDocumentAsync(docId: string): Promise<void> {
-  deleteDocument(docId);
-  if (auth.currentUser && !isDemoModeActive()) {
-    const path = `users/${auth.currentUser.uid}/documents/${docId}`;
-    await deleteDoc(doc(db, "users", auth.currentUser.uid, "documents", docId));
-  }
+  await deleteSubcollectionDoc("documents", docId);
+  removeLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), docId);
+  notifyListeners();
 }
