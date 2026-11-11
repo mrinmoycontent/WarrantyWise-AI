@@ -587,12 +587,12 @@ describe("Tier 2 Potential Coverage Sanitization & Disclaimer Deduplication", ()
     assert.equal(pc.length, 1);
     assert.equal(
       pc[0].reasoning,
-      "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording."
+      "The invoice records a 12-month manufacturer warranty period, so the reported no-power defect may be eligible depending on written policy terms, though the invoice alone does not confirm defect coverage or exclusions."
     );
-    // Neutral condition replaces entire conditions_needed without unsupported exclusion assumptions
+    // Concise non-repetitive prerequisite without repeating the invoice disclaimer or explanation
     assert.equal(
       pc[0].conditions_needed,
-      "The invoice records a 12-month manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions."
+      "Provide official written manufacturer warranty terms and complete provider inspection to confirm eligibility."
     );
     assert.ok(!pc[0].conditions_needed.includes("liquid"));
     assert.ok(!pc[0].conditions_needed.includes("physical"));
@@ -737,7 +737,7 @@ describe("Deterministic Acceptance Tests — Tier 2 Neutral Condition & Tier 4 E
     assert.equal(pc.length, 1);
     assert.equal(
       pc[0].conditions_needed,
-      "The invoice records a 12-month manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions."
+      "Provide official written manufacturer warranty terms and complete provider inspection to confirm eligibility."
     );
 
     // 2. No unsupported exclusion assumptions
@@ -1030,6 +1030,286 @@ describe("Claims Vault Clear Operation", () => {
     // Verify product is PRESERVED and not deleted!
     const productsAfter = getProducts();
     assert.ok(productsAfter.some((p) => p.id === "prod_clear_test"));
+  });
+});
+
+describe("Tier 2 Symptom Hygiene & Single Disclaimer (Scenario A vs Scenario B)", () => {
+  const invoiceDoc = {
+    id: "doc_hygiene_invoice",
+    fileName: "Samsung_S24_Invoice.pdf",
+    documentType: "invoice" as const,
+  };
+  const invoiceWarranty: WarrantyRecord = {
+    id: "w_hygiene_1",
+    productId: "p_hygiene_1",
+    userId: "u_hygiene",
+    provider: "Samsung India Electronics Pvt Ltd",
+    warrantyType: "manufacturer",
+    durationMonths: 12,
+    startDate: "2026-10-15",
+    endDate: "2027-10-14",
+    partsCoverage: "Not specified in invoice",
+    labourCoverage: "Not specified in invoice",
+    exclusions: [],
+    conditions: ["Valid invoice"],
+    claimProcedure: "Contact Samsung Authorized Service Center",
+    requiredDocuments: ["Proof of purchase"],
+    serviceContacts: { email: "support@samsung.example" },
+    entrySource: "document_scan",
+    verificationStatus: "extracted_from_invoice",
+    hasPolicyDocument: false,
+    sourceDocumentId: invoiceDoc.id,
+    sourceDocumentName: invoiceDoc.fileName,
+    sourceDocumentType: "invoice",
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+  };
+  const invoiceProduct: ProductItem = {
+    id: "p_hygiene_1",
+    userId: "u_hygiene",
+    name: "Galaxy S24 5G",
+    brand: "Samsung",
+    model: "SM-S921B",
+    serialNumber: "R58X1234567",
+    category: "Electronics",
+    purchaseDate: "2026-10-15",
+    retailer: "Amazon India",
+    purchasePrice: 79999,
+    currency: "INR",
+    invoiceNumber: "INV-2026-S24",
+    warrantyId: invoiceWarranty.id,
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+    status: "active",
+    documentIds: [invoiceDoc.id],
+  };
+
+  const buildDirtyCopilotAnalysis = (staleAspect: string, staleSymptomText: string): ClaimCopilotAnalysis => ({
+    claim_status: "potentially_covered",
+    summary: `Initial review for ${staleSymptomText}`,
+    warranty_validity: "valid",
+    coverage_assessment: {
+      confirmed_coverage: [
+        {
+          aspect: staleAspect,
+          supporting_clause: {
+            document_name: invoiceDoc.fileName,
+            page_number: 1,
+            exact_supporting_text: `Invoice confirms ${staleSymptomText} replacement`,
+            is_verified_clause: false,
+            relevance: "Stale confirmed claim",
+            source_type: "ai_interpretation",
+          },
+          reasoning: `${staleSymptomText} is covered.`,
+        },
+      ],
+      potential_coverage: [
+        {
+          aspect: `Potential Coverage — ${staleAspect}`,
+          reasoning: `The invoice records a 12-month manufacturer warranty period. Whether the reported ${staleSymptomText} is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions.`,
+          supporting_clause: {
+            document_name: invoiceDoc.fileName,
+            page_number: 1,
+            exact_supporting_text: "Duration: 12 months",
+            is_verified_clause: false,
+            relevance: "Invoice only — not an official warranty policy document and does not confirm defect coverage.",
+            source_type: "ai_interpretation",
+          },
+          conditions_needed: `The invoice records a 12-month manufacturer warranty period. Whether the reported ${staleSymptomText} is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions.`,
+        },
+        {
+          aspect: "Potential Coverage — Duplicate Invoice Entry",
+          reasoning: `The invoice records a 12-month manufacturer warranty period for ${staleSymptomText}, though official policy terms are missing.`,
+          supporting_clause: {
+            document_name: invoiceDoc.fileName,
+            page_number: 1,
+            exact_supporting_text: "Duration: 12 months",
+            is_verified_clause: false,
+            relevance: "Duplicate invoice note — not official warranty policy.",
+            source_type: "ai_interpretation",
+          },
+          conditions_needed: "Supply invoice and official warranty policy booklet.",
+        },
+      ],
+      potential_exclusions: [
+        {
+          exclusion_text: "Physical or Liquid Damage",
+          risk_level: "medium",
+          why_not_automatic_rejection: "Manufacturer warranty typically excludes physical or liquid damage only if proven by inspection.",
+          mitigation_or_clarification: "Provide inspection photos",
+        },
+      ],
+      unknown_information: [],
+    },
+    coverage_analysis: { covered_aspects: [], cited_clauses: [], reasoning: staleSymptomText },
+    exclusion_analysis: { potential_exclusions: [], cited_exclusions: [], risk_rating: "low", reasoning: "Test" },
+    missing_information: [
+      `Inspection details for ${staleSymptomText}`,
+      "Full warranty policy wording not supplied",
+    ],
+    follow_up_questions: [
+      `When did the ${staleSymptomText} issue first begin?`,
+      "Do you have the manufacturer warranty booklet or extended plan terms?",
+    ],
+    risk_flags: [
+      {
+        severity: "warning",
+        flag: `Possible ${staleSymptomText} hardware issue`,
+        explanation: `Stale ${staleSymptomText} risk flag from prior evaluation`,
+      },
+      {
+        severity: "info",
+        flag: "Policy booklet missing",
+        explanation: "No official written warranty policy uploaded yet",
+      },
+    ],
+    recommended_actions: [
+      {
+        step: 1,
+        title: "Gather invoice and warranty card",
+        description: "Collect purchase proof and any manufacturer warranty documents.",
+        urgency: "standard",
+      },
+    ],
+    evidence_checklist: [],
+    claim_draft: {
+      subject: `Claim for ${staleSymptomText}`,
+      recipient_type: "Samsung Support",
+      body: `Stale body mentioning ${staleSymptomText}`,
+      evidence_attachments_list: [],
+      requested_resolution: "Repair or replacement",
+      legal_basis_summary: "Invoice-based period",
+    },
+    requires_human_verification: true,
+    verification_notes: "Review before sending",
+    final_assessment: {
+      status: "potentially_covered",
+      overall_reasoning: staleSymptomText,
+      supporting_clauses: [],
+      evidence_gaps: [],
+      confidence_score: 0.5,
+      uncertainty_factors: [],
+      recommended_actions: [],
+      requires_human_verification: true,
+      human_verification_reasons: [],
+    },
+  });
+
+  const makeSamsungInvoiceRequest = (reportedProblem: string, symptoms: string[]) => ({
+    product: invoiceProduct,
+    warranty: invoiceWarranty,
+    reportedProblem,
+    problemDate: "2027-02-10",
+    symptoms,
+    supportingDocuments: [invoiceDoc.id],
+    supportingDocumentRecords: [invoiceDoc],
+  });
+
+  test("Scenario A ('Battery draining'): eliminates stale No Power wording, keeps single disclaimer, preserves dates", () => {
+    const dirtyNoPowerModelOutput = buildDirtyCopilotAnalysis("No Power Defect", "no-power defect");
+    const result = sanitizeClaimAnalysis(
+      dirtyNoPowerModelOutput,
+      makeSamsungInvoiceRequest("Battery draining", ["Battery drains rapidly overnight", "Overheating during standby"])
+    );
+
+    // 4-tier invariants: no confirmed clauses from invoice, no invented exclusions
+    assert.equal(result.coverage_assessment.confirmed_coverage.length, 0);
+    assert.equal(result.coverage_assessment.potential_exclusions.length, 0);
+    assert.ok(result.coverage_assessment.unknown_information.length >= 1);
+    assert.notEqual(result.claim_status, "covered");
+
+    const pc = result.coverage_assessment.potential_coverage;
+    assert.equal(pc.length, 1);
+
+    // Tier 2 reflects active Battery draining issue, not stale No Power
+    assert.match(pc[0].aspect, /battery-drain symptoms/i);
+    assert.doesNotMatch(pc[0].aspect, /no[\s-]?power/i);
+    assert.match(pc[0].reasoning, /reported battery-drain symptoms/i);
+    assert.doesNotMatch(pc[0].reasoning, /no[\s-]?power/i);
+
+    // Explanation & invoice disclaimer appear once (in reasoning), not duplicated across Condition Needed or Citation
+    assert.equal(
+      pc[0].conditions_needed,
+      "Provide official written manufacturer warranty terms and complete provider inspection to confirm eligibility."
+    );
+    assert.ok(pc[0].supporting_clause);
+    assert.equal(
+      pc[0].supporting_clause.relevance,
+      "Printed purchase-date and warranty-duration summary from invoice."
+    );
+    const tier2Texts = [pc[0].reasoning, pc[0].conditions_needed, pc[0].supporting_clause.relevance];
+    const invoiceLimitationCount = tier2Texts.filter((t) => /invoice.*does not confirm/i.test(t)).length;
+    assert.equal(invoiceLimitationCount, 1);
+
+    // Stale No Power removed from follow-ups, risk flags, missing info, and Claim Letter
+    assert.ok(result.follow_up_questions.every((q) => !/no[\s-]?power/i.test(q)));
+    assert.ok(result.risk_flags.every((r) => !/no[\s-]?power/i.test(`${r.flag} ${r.explanation}`)));
+    assert.ok(result.missing_information.every((m) => !/no[\s-]?power/i.test(m)));
+    assert.doesNotMatch(result.claim_draft.body, /no[\s-]?power/i);
+
+    // Preserves recorded dates, active issue, and genuinely distinct additional symptom
+    assert.match(result.claim_draft.body, /2026-10-15/);
+    assert.match(result.claim_draft.body, /2027-10-14/);
+    assert.match(result.claim_draft.body, /Primary issue reported:\s+Battery draining/);
+    assert.match(result.claim_draft.body, /- Overheating during standby/);
+  });
+
+  test("Scenario B ('No power'): refers to no-power defect with no battery-drain bleed or repeated disclaimer", () => {
+    const dirtyBatteryModelOutput = buildDirtyCopilotAnalysis("Battery Drain", "battery-drain symptoms");
+    const result = sanitizeClaimAnalysis(
+      dirtyBatteryModelOutput,
+      makeSamsungInvoiceRequest("No power", [])
+    );
+
+    assert.equal(result.coverage_assessment.confirmed_coverage.length, 0);
+    assert.equal(result.coverage_assessment.potential_exclusions.length, 0);
+
+    const pc = result.coverage_assessment.potential_coverage;
+    assert.equal(pc.length, 1);
+    assert.match(pc[0].aspect, /no[\s-]?power defect/i);
+    assert.doesNotMatch(pc[0].aspect, /battery[\s-]?drain/i);
+    assert.match(pc[0].reasoning, /reported no-power defect/i);
+    assert.doesNotMatch(pc[0].reasoning, /battery[\s-]?drain/i);
+    assert.equal(
+      pc[0].conditions_needed,
+      "Provide official written manufacturer warranty terms and complete provider inspection to confirm eligibility."
+    );
+    assert.ok(pc[0].supporting_clause);
+    assert.equal(
+      pc[0].supporting_clause.relevance,
+      "Printed purchase-date and warranty-duration summary from invoice."
+    );
+    assert.ok(result.follow_up_questions.every((q) => !/battery[\s-]?drain/i.test(q)));
+    assert.ok(result.risk_flags.every((r) => !/battery[\s-]?drain/i.test(`${r.flag} ${r.explanation}`)));
+    assert.match(result.claim_draft.body, /2026-10-15/);
+    assert.match(result.claim_draft.body, /2027-10-14/);
+    assert.doesNotMatch(result.claim_draft.body, /battery[\s-]?drain/i);
+  });
+
+  test("Sequential evaluation reuse prevents cross-claim symptom leakage and supports arbitrary issues", () => {
+    const first = sanitizeClaimAnalysis(
+      buildDirtyCopilotAnalysis("No Power Defect", "no-power defect"),
+      makeSamsungInvoiceRequest("Battery draining", [])
+    );
+    // Feed first analysis result directly into second evaluation for No power
+    const second = sanitizeClaimAnalysis(first, makeSamsungInvoiceRequest("No power", []));
+    assert.match(second.coverage_assessment.potential_coverage[0].reasoning, /reported no-power defect/i);
+    assert.doesNotMatch(second.coverage_assessment.potential_coverage[0].reasoning, /battery/i);
+
+    // Feed second analysis directly into a third distinct issue
+    const third = sanitizeClaimAnalysis(
+      second,
+      makeSamsungInvoiceRequest("Camera autofocus rattling", ["Screen flickering on cold boot"])
+    );
+    const thirdPc = third.coverage_assessment.potential_coverage[0];
+    assert.match(thirdPc.aspect, /Camera autofocus rattling/i);
+    assert.match(
+      thirdPc.reasoning,
+      /the reported camera autofocus rattling issue \(Screen flickering on cold boot\)/i
+    );
+    assert.doesNotMatch(thirdPc.reasoning, /no[\s-]?power|battery/i);
+    assert.match(third.claim_draft.body, /Primary issue reported:\s+Camera autofocus rattling/);
+    assert.match(third.claim_draft.body, /- Screen flickering on cold boot/);
   });
 });
 

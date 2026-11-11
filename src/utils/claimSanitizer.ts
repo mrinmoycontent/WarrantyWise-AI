@@ -137,7 +137,7 @@ function extractSymptomConcepts(text: string): Set<string> {
   const lower = text.toLowerCase();
   const concepts = new Set<string>();
   if (
-    /\b(won'?t\s+(turn|power|switch)\s+on|will\s+not\s+(turn|power|switch)\s+on|does\s+not\s+(turn|power|switch)\s+on|not\s+(turning|powering|switching)\s+on|no\s+power|won'?t\s+(boot|start)|not\s+booting|completely\s+dead|no\s+response\s+(on|from)\s+power)\b/.test(
+    /\b(won'?t\s+(turn|power|switch)\s+on|will\s+not\s+(turn|power|switch)\s+on|does\s+not\s+(turn|power|switch)\s+on|not\s+(turning|powering|switching)\s+on|no[\s-]+power|won'?t\s+(boot|start)|not\s+booting|completely\s+dead|no\s+response\s+(on|from)\s+power)\b/.test(
       lower
     )
   ) {
@@ -146,7 +146,7 @@ function extractSymptomConcepts(text: string): Set<string> {
   if (/\b(flicker|flickering|flickers|display\s+lines?|screen\s+lines?|green\s+line|vertical\s+line|display\s+glitch)\b/.test(lower)) {
     concepts.add("__display_flicker__");
   }
-  if (/\b(battery\s+drains?|draining\s+(fast|quickly)|rapid\s+battery\s+drain|battery\s+lasts?\s+(under|less)|battery\s+dies)\b/.test(lower)) {
+  if (/\b(battery[\s-]+drains?|battery[\s-]+draining|draining\s+(fast|quickly)|rapid\s+battery\s+drain|battery\s+lasts?\s+(under|less)|battery\s+dies)\b/.test(lower)) {
     concepts.add("__battery_drain__");
   }
   if (/\b(overheat|overheating|overheats|thermal\s+throttl|gets\s+hot|runs\s+hot|excessive\s+heat)\b/.test(lower)) {
@@ -165,6 +165,55 @@ function extractSymptomConcepts(text: string): Set<string> {
     concepts.add("__motor__");
   }
   return concepts;
+}
+
+function hasUnrequestedSymptomConcept(text: string, requestConcepts: Set<string>): boolean {
+  if (!text.trim()) return false;
+  const candidateConcepts = extractSymptomConcepts(text);
+  for (const concept of candidateConcepts) {
+    if (!requestConcepts.has(concept)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildTier2DefectDescriptors(
+  primaryIssue: string,
+  distinctSymptoms: string[]
+): { aspectIssueLabel: string; reasoningIssuePhrase: string } {
+  const cleanPrimary = primaryIssue.trim().replace(/\.+$/, "");
+  const primaryConcepts = extractSymptomConcepts(cleanPrimary);
+
+  let primaryPhrase: string;
+  let aspectLabel: string;
+
+  if (!cleanPrimary) {
+    primaryPhrase = "the reported issue";
+    aspectLabel = "reported issue";
+  } else if (primaryConcepts.has("__battery_drain__")) {
+    primaryPhrase = "the reported battery-drain symptoms";
+    aspectLabel = "battery-drain symptoms";
+  } else if (primaryConcepts.has("__power_on__")) {
+    primaryPhrase = "the reported no-power defect";
+    aspectLabel = "no-power defect";
+  } else {
+    primaryPhrase = `the reported ${cleanPrimary.toLowerCase()} issue`;
+    aspectLabel = cleanPrimary;
+  }
+
+  if (distinctSymptoms.length === 0) {
+    return {
+      aspectIssueLabel: aspectLabel,
+      reasoningIssuePhrase: primaryPhrase,
+    };
+  }
+
+  const distinctJoined = distinctSymptoms.map((s) => s.trim().replace(/\.+$/, "")).filter(Boolean).join(", ");
+  return {
+    aspectIssueLabel: aspectLabel,
+    reasoningIssuePhrase: distinctJoined ? `${primaryPhrase} (${distinctJoined})` : primaryPhrase,
+  };
 }
 
 function stemSymptomToken(tok: string): string {
@@ -250,9 +299,7 @@ export function resolvePolicyAndInvoiceContext(request: ClaimCopilotRequest) {
       isProofOfPurchaseType(warrDocType) ||
       policyIdMatchesPurchaseDoc ||
       policyRefMatchesPurchaseDoc ||
-      (warranty?.hasPolicyDocument !== true &&
-        purchaseDocs.length > 0 &&
-        Boolean(warranty?.sourceDocumentId || warranty?.policyDocumentId || warranty?.warrantyDocumentRef)));
+      (warranty?.hasPolicyDocument !== true && purchaseDocs.length > 0));
 
   // Official verified policy requires either an uploaded policy document or explicit policy verification markers
   // (never infer verified policy from legacy policyTermsExcerpt or invoice-linked policyDocumentId alone).
@@ -392,10 +439,36 @@ export function sanitizeClaimAnalysis(
   const verifiedInvoiceQuote = (quote?: string) =>
     Boolean(quote && invoiceWarrantyText && normalizeWs(invoiceWarrantyText).includes(normalizeWs(quote)));
 
+  // Compute deduplicated current claim symptoms upfront so Tier 2 & all sections strictly track active symptoms
+  const cleanedPrimaryIssue = String(request.reportedProblem || "").trim();
+  const uniqueSymptoms: string[] = [];
+  for (const sym of Array.isArray(request.symptoms) ? request.symptoms : []) {
+    const cleanSym = String(sym || "").trim();
+    if (!cleanSym) continue;
+    if (cleanedPrimaryIssue && areSymptomsSemanticallySame(cleanedPrimaryIssue, cleanSym)) {
+      continue;
+    }
+    if (uniqueSymptoms.some((existing) => areSymptomsSemanticallySame(existing, cleanSym))) {
+      continue;
+    }
+    uniqueSymptoms.push(cleanSym);
+  }
+  const activeSymptomConcepts = extractSymptomConcepts(
+    [cleanedPrimaryIssue, ...uniqueSymptoms].filter(Boolean).join(" ")
+  );
+  const { aspectIssueLabel, reasoningIssuePhrase } = buildTier2DefectDescriptors(
+    cleanedPrimaryIssue,
+    uniqueSymptoms
+  );
+
   // Tier 1: Confirmed Coverage requires verified warranty policy text
   const verifiedCoverage = containsPolicyText
     ? (analysis.coverage_assessment?.confirmed_coverage || [])
-        .filter((item) => verifiedPolicyQuote(item.supporting_clause?.exact_supporting_text))
+        .filter(
+          (item) =>
+            verifiedPolicyQuote(item.supporting_clause?.exact_supporting_text) &&
+            !hasUnrequestedSymptomConcept(`${item.aspect || ""} ${item.reasoning || ""}`, activeSymptomConcepts)
+        )
         .map((item) => ({
           ...item,
           supporting_clause: {
@@ -410,13 +483,20 @@ export function sanitizeClaimAnalysis(
   // Tier 2: Potential Coverage requires real supporting uploaded evidence (policy quote OR honest invoice-printed term)
   const durationMonths = Number(warranty?.durationMonths) || dateRes.durationMonths || 12;
   const durLabel = `${durationMonths}-month`;
-  const invoiceOnlyConditionText =
-    `The invoice records a ${durLabel} manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions.`;
+  const invoiceOnlyConditionPrerequisite =
+    "Provide official written manufacturer warranty terms and complete provider inspection to confirm eligibility.";
+  const buildInvoiceOnlyReasoning = () =>
+    `The invoice records a ${durLabel} manufacturer warranty period, so ${reasoningIssuePhrase} may be eligible depending on written policy terms, though the invoice alone does not confirm defect coverage or exclusions.`;
 
-  const potentialCoverage = (analysis.coverage_assessment?.potential_coverage || [])
+  const potentialCoverageRaw = (analysis.coverage_assessment?.potential_coverage || [])
     .filter((item) => {
       const q = item.supporting_clause?.exact_supporting_text;
-      if (containsPolicyText && verifiedPolicyQuote(q)) return true;
+      if (containsPolicyText && verifiedPolicyQuote(q)) {
+        return !hasUnrequestedSymptomConcept(
+          `${item.aspect || ""} ${item.reasoning || ""} ${item.conditions_needed || ""}`,
+          activeSymptomConcepts
+        );
+      }
       if (!containsPolicyText && isInvoiceWarranty && verifiedInvoiceQuote(q)) return true;
       return false;
     })
@@ -424,19 +504,51 @@ export function sanitizeClaimAnalysis(
       const q = item.supporting_clause?.exact_supporting_text;
       const fromPolicy = containsPolicyText && verifiedPolicyQuote(q);
 
+      if (!fromPolicy) {
+        const aspectHasStaleSymptom = hasUnrequestedSymptomConcept(
+          item.aspect || "",
+          activeSymptomConcepts
+        );
+        const safeAspect =
+          !aspectHasStaleSymptom &&
+          item.aspect?.trim() &&
+          !/\b(no[\s-]+power|battery[\s-]+drain)\b/i.test(item.aspect)
+            ? `Recorded ${durLabel} warranty period (${aspectIssueLabel})`
+            : `Recorded ${durLabel} warranty period (${aspectIssueLabel})`;
+
+        return {
+          aspect: safeAspect,
+          reasoning: buildInvoiceOnlyReasoning(),
+          conditions_needed: invoiceOnlyConditionPrerequisite,
+          supporting_clause: {
+            ...item.supporting_clause!,
+            document_name: `${purchaseSourceName} (Proof of Purchase)`,
+            is_verified_clause: false,
+            source_type: "uploaded_document" as const,
+            relevance:
+              "Printed purchase-date and warranty-duration summary from invoice.",
+          },
+        };
+      }
+
       const strippedCondition = (item.conditions_needed || "")
         .replace(
           /\(Printed on proof of purchase only; obtain official warranty policy wording to confirm defect terms\.\)/g,
           ""
         )
+        .replace(
+          /The invoice does not establish defect eligibility or exclusions\./gi,
+          ""
+        )
         .trim();
 
-      const conditions_needed = fromPolicy
-        ? strippedCondition
-        : invoiceOnlyConditionText;
+      const conditions_needed =
+        strippedCondition &&
+        normalizeTextKey(strippedCondition) !== normalizeTextKey(item.reasoning || "")
+          ? strippedCondition
+          : "Complete provider inspection and verify policy prerequisites.";
 
       const isUnsupportedAssertion =
-        !containsPolicyText ||
         /\b(typically a covered manufacturer defect|unless caused by physical or liquid damage)\b/i.test(
           item.reasoning || ""
         ) ||
@@ -446,7 +558,7 @@ export function sanitizeClaimAnalysis(
         );
 
       const reasoning = isUnsupportedAssertion
-        ? "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording."
+        ? `Coverage for ${reasoningIssuePhrase} is subject to the verified warranty policy wording and provider inspection.`
         : item.reasoning;
 
       return {
@@ -455,30 +567,31 @@ export function sanitizeClaimAnalysis(
         conditions_needed,
         supporting_clause: {
           ...item.supporting_clause!,
-          document_name: fromPolicy
-            ? item.supporting_clause?.document_name || policySourceName
-            : `${purchaseSourceName} (Proof of Purchase)`,
-          is_verified_clause: fromPolicy,
+          document_name: item.supporting_clause?.document_name || policySourceName,
+          is_verified_clause: true,
           source_type: "uploaded_document" as const,
         },
       };
     });
 
+  // Deduplicate invoice-only Tier 2 cards so explanation and disclaimer appear only once
+  const potentialCoverage = !containsPolicyText
+    ? potentialCoverageRaw.slice(0, 1)
+    : potentialCoverageRaw;
+
   if (potentialCoverage.length === 0 && !containsPolicyText && isInvoiceWarranty && invoiceWarrantyText && warranty) {
     potentialCoverage.push({
-      aspect: `Recorded warranty period (${warranty.durationMonths > 0 ? `${warranty.durationMonths} months` : warranty.provider || "from invoice"})`,
+      aspect: `Recorded ${durLabel} warranty period (${aspectIssueLabel})`,
       supporting_clause: {
         document_name: `${purchaseSourceName} (Proof of Purchase — Invoice)`,
         page_number: null,
         exact_supporting_text: invoiceWarrantyText,
         is_verified_clause: false,
         source_type: "uploaded_document",
-        relevance:
-          "Explicitly printed warranty information on the proof of purchase invoice; not a complete warranty policy handbook.",
+        relevance: "Printed purchase-date and warranty-duration summary from invoice.",
       },
-      conditions_needed: invoiceOnlyConditionText,
-      reasoning:
-        "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording.",
+      conditions_needed: invoiceOnlyConditionPrerequisite,
+      reasoning: buildInvoiceOnlyReasoning(),
     });
   }
 
@@ -808,21 +921,6 @@ export function sanitizeClaimAnalysis(
     "defect_media"
   );
 
-  // Deduplicate symptoms semantically against reportedProblem and against other selected symptoms
-  const cleanedPrimaryIssue = String(request.reportedProblem || "").trim();
-  const uniqueSymptoms: string[] = [];
-  for (const sym of Array.isArray(request.symptoms) ? request.symptoms : []) {
-    const cleanSym = String(sym || "").trim();
-    if (!cleanSym) continue;
-    if (cleanedPrimaryIssue && areSymptomsSemanticallySame(cleanedPrimaryIssue, cleanSym)) {
-      continue;
-    }
-    if (uniqueSymptoms.some((existing) => areSymptomsSemanticallySame(existing, cleanSym))) {
-      continue;
-    }
-    uniqueSymptoms.push(cleanSym);
-  }
-
   const displayTitle = formatProductTitle(request.product.brand, request.product.name);
   const warrantyDateNote = containsPolicyText
     ? "from attached warranty document"
@@ -932,6 +1030,7 @@ export function sanitizeClaimAnalysis(
       ? analysis.missing_information.filter((m) => {
           const s = String(m || "");
           if (isFalseGapText(s)) return false;
+          if (hasUnrequestedSymptomConcept(s, activeSymptomConcepts)) return false;
           if (!containsPolicyText && isPolicyGapText(s) && unknownInformation.some((u) => isPolicyGapText(u.item))) {
             return false;
           }
@@ -994,16 +1093,37 @@ export function sanitizeClaimAnalysis(
     },
     missing_information: consolidatedMissingInfo,
     follow_up_questions: deduplicateStringsByMeaning(
-      Array.isArray(analysis.follow_up_questions) && analysis.follow_up_questions.length
-        ? analysis.follow_up_questions.filter((q) => !isFalseGapText(String(q || "")))
-        : [
-            !containsPolicyText
-              ? "Do you have the manufacturer's warranty card or policy booklet for this product?"
-              : "Has the manufacturer or authorised service centre inspected the product?",
-            "Has the defect occurred under normal operating conditions without impact or liquid exposure?",
-          ]
+      (() => {
+        const filtered = Array.isArray(analysis.follow_up_questions)
+          ? analysis.follow_up_questions
+              .map((q) => String(q || "").trim())
+              .filter(
+                (q) =>
+                  q &&
+                  !isFalseGapText(q) &&
+                  !hasUnrequestedSymptomConcept(q, activeSymptomConcepts)
+              )
+          : [];
+        return filtered.length
+          ? filtered
+          : [
+              !containsPolicyText
+                ? "Do you have the manufacturer's warranty card or policy booklet for this product?"
+                : "Has the manufacturer or authorised service centre inspected the product?",
+              "Has the defect occurred under normal operating conditions without impact or liquid exposure?",
+            ];
+      })()
     ),
-    risk_flags: Array.isArray(analysis.risk_flags) ? analysis.risk_flags : [],
+    risk_flags: Array.isArray(analysis.risk_flags)
+      ? analysis.risk_flags.filter(
+          (r) =>
+            r &&
+            !hasUnrequestedSymptomConcept(
+              `${r.flag || ""} ${r.explanation || ""}`,
+              activeSymptomConcepts
+            )
+        )
+      : [],
     recommended_actions: safeActions,
     evidence_checklist: evidenceChecklist,
     claim_draft: {

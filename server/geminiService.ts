@@ -887,11 +887,13 @@ STRICT INSTRUCTION SET:
    - Distinguish strictly between proof of purchase (invoice/receipt), official warranty policy documents (warranty card/policy booklet/extended contract), service records, and manual user entry.
    - NEVER treat or cite an invoice or manually entered summary as an official warranty policy handbook.
    - Confirmed Coverage requires a verbatim clause from an uploaded warranty policy document. Potential Coverage requires real uploaded evidence (policy clause or explicit invoice-printed term clearly labeled as proof of purchase).
-   - Never assert that a defect (such as 'No Power') is 'typically a covered manufacturer defect unless caused by physical or liquid damage' when only a purchase invoice is available. State that whether the reported defect is covered depends on the manufacturer's applicable warranty terms and assessment, and cannot be confirmed without official policy wording.
+   - Never assert that a reported defect is 'typically a covered manufacturer defect unless caused by physical or liquid damage' when only a purchase invoice is available.
+   - Always evaluate strictly against the customer's active REPORTED ISSUE (Problem Description and Selected Symptoms) and never substitute or carry over unrelated defects or unrequested symptoms.
    - Never declare exclusions absent when no official warranty policy document has been supplied.
    - Use all existing dates (purchaseDate, warranty startDate, warranty endDate); never report existing dates or serial numbers as missing.
 2. FOUR-TIER COVERAGE ASSESSMENT:
    - Strictly partition into: confirmed_coverage, potential_coverage, potential_exclusions, unknown_information.
+   - Keep Tier 2 reasoning (one concise coverage explanation for the reported issue) distinct from conditions_needed (a brief, non-repetitive prerequisite), and state any invoice-evidence limitation at most once without repeating it across reasoning, conditions_needed, and citation fields.
    - NEVER equate a potential exclusion with automatic claim rejection. Consolidate duplicate evidence gaps without repeating items.
 3. EVIDENCE CHECKLIST:
    - Classify each item strictly as: 'provided', 'missing_and_required' (ONLY if explicitly mandated in an attached verified warranty policy document), 'recommended' (helpful but not policy-mandated), or 'not_applicable'.
@@ -931,7 +933,7 @@ ATTACHED SUPPORTING DOCUMENTS:
 - Warranty Policy Documents: ${ctx.policyDocs.length ? ctx.policyDocs.map((d) => `${d.fileName} (${d.roleLabel})`).join(", ") : "None"}
 - Service / Diagnostic Records: ${ctx.serviceDocs.length ? ctx.serviceDocs.map((d) => `${d.fileName} (${d.roleLabel})`).join(", ") : "None"}
 
-REPORTED ISSUE:
+REPORTED ISSUE (evaluate ONLY this active issue and symptoms; do not introduce unrelated defects):
 - Problem Description: ${request.reportedProblem}
 - Problem Date: ${request.problemDate}
 - Selected Symptoms: ${request.symptoms.join(", ") || "None"}

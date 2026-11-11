@@ -124,15 +124,22 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   const [saveClaimError, setSaveClaimError] = useState<string | null>(null);
   const [isRefreshingProducts, setIsRefreshingProducts] = useState(false);
 
-  const resetAssessmentState = () => {
+  const resetAssessmentState = (clearInputs = false) => {
     setAnalysis(null);
     setChatMessages([]);
+    setChatInput("");
     setError(null);
     setSavedSuccess(false);
     setSaveClaimError(null);
     setUserApprovedDraft(false);
     setClaimTitle("");
     setEditableDraft({ subject: "", recipient: "", body: "", resolution: "" });
+    if (clearInputs) {
+      setReportedProblem("");
+      setSelectedSymptoms([]);
+      setPreviousRepairs("");
+      setPhysicalDamage("None");
+    }
   };
 
   // Sync when selectedProduct prop updates from another view (ProductsView, AddProductView, etc.)
@@ -143,7 +150,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
         lastSyncedExternalIdRef.current = incomingId;
         if (incomingId !== activeProductId) {
           setActiveProductId(incomingId);
-          resetAssessmentState();
+          resetAssessmentState(true);
         }
       }
     } else if (!incomingId) {
@@ -168,7 +175,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
           ? selectedProduct.id
           : products[0].id;
       setActiveProductId(nextId);
-      resetAssessmentState();
+      resetAssessmentState(true);
     }
   }, [products, activeProductId, selectedProduct?.id]);
 
@@ -218,7 +225,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
 
   const handleSelectProductChange = (newProductId: string) => {
     setActiveProductId(newProductId);
-    resetAssessmentState();
+    resetAssessmentState(true);
   };
 
   // Common quick symptom tags
@@ -234,6 +241,10 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   ];
 
   const toggleSymptom = (s: string) => {
+    // Discard prior assessment so cached symptoms/results cannot leak after symptoms change
+    if (analysis) {
+      resetAssessmentState(false);
+    }
     if (selectedSymptoms.includes(s)) {
       setSelectedSymptoms(selectedSymptoms.filter((item) => item !== s));
     } else {
@@ -257,19 +268,18 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
       return;
     }
 
+    // Clear any previous analysis/chat/draft state before evaluating the active issue
+    resetAssessmentState(false);
     setIsEvaluating(true);
-    setError(null);
-    setSavedSuccess(false);
-    setSaveClaimError(null);
-    setUserApprovedDraft(false);
 
     try {
+      const cleanedProblem = reportedProblem.trim();
       const copilotPayload = {
         product: activeProduct,
         warranty: activeWarranty,
-        reportedProblem,
+        reportedProblem: cleanedProblem,
         problemDate,
-        symptoms: selectedSymptoms,
+        symptoms: [...selectedSymptoms],
         previousRepairs,
         physicalDamage,
         supportingDocuments: classifiedActiveDocs.map((d) => `${d.fileName} (${d.documentType})`),
