@@ -44,6 +44,7 @@ import {
   buildPolicyTermsExcerpt,
   hasExtractedWarrantyInfo,
   isWarrantyPolicyVerified,
+  resolveEffectiveWarranty,
 } from "../utils/warrantyExtraction.ts";
 import type {
   ProductItem,
@@ -172,10 +173,15 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   }, [products, activeProductId, selectedProduct?.id]);
 
   const activeProduct = products.find((p) => p.id === activeProductId);
-  const activeWarranty =
+  const initialDocs = getLinkedDocumentsForProduct(documents, activeProduct, undefined);
+  const activeWarranty = resolveEffectiveWarranty(
+    activeProduct,
     (activeProduct?.warrantyId
       ? warranties.find((w) => w.id === activeProduct.warrantyId)
-      : undefined) || warranties.find((w) => w.productId === activeProductId);
+      : undefined) || warranties.find((w) => w.productId === activeProductId),
+    warranties,
+    initialDocs
+  );
   const activeDocumentsRaw = getLinkedDocumentsForProduct(documents, activeProduct, activeWarranty);
   const classifiedActiveDocs = classifySupportingDocuments(
     activeDocumentsRaw.map((d) => {

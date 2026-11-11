@@ -171,14 +171,271 @@ export function isWarrantyPolicyVerified(
   );
 }
 
+export function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+export function getDaysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return isLeapYear(year) ? 29 : 28;
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) {
+    return 30;
+  }
+  return 31;
+}
+
 export function deriveWarrantyExpiryDate(startDate: string, durationMonths: number): string {
   if (!startDate || !startDate.trim() || !durationMonths || durationMonths <= 0) return "";
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(startDate.trim());
-  if (!ymd) return "";
-  const dt = new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])));
-  if (Number.isNaN(dt.getTime())) return "";
-  dt.setUTCMonth(dt.getUTCMonth() + Math.floor(durationMonths));
-  return dt.toISOString().split("T")[0];
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(startDate.trim());
+  if (!match) return "";
+  const startY = Number(match[1]);
+  const startM = Number(match[2]);
+  const startD = Number(match[3]);
+
+  if (startM < 1 || startM > 12 || startD < 1 || startD > 31) return "";
+
+  const totalMonths = (startY * 12 + (startM - 1)) + Math.floor(durationMonths);
+  const targetY = Math.floor(totalMonths / 12);
+  const targetM = (totalMonths % 12) + 1;
+  const startMonthMaxDays = getDaysInMonth(startY, startM);
+  const targetMonthMaxDays = getDaysInMonth(targetY, targetM);
+
+  const isStartLastDay = startD >= startMonthMaxDays;
+
+  if (isStartLastDay) {
+    // If warranty started on month-end, it ends on the target month-end
+    const endD = targetMonthMaxDays;
+    return `${targetY}-${String(targetM).padStart(2, "0")}-${String(endD).padStart(2, "0")}`;
+  }
+
+  // Inclusive convention: coverage ends 1 day before the anniversary day
+  if (startD === 1) {
+    // 1 day before the 1st of target month = last day of previous month
+    const prevTotalMonths = totalMonths - 1;
+    const prevY = Math.floor(prevTotalMonths / 12);
+    const prevM = (prevTotalMonths % 12) + 1;
+    const prevMaxDays = getDaysInMonth(prevY, prevM);
+    return `${prevY}-${String(prevM).padStart(2, "0")}-${String(prevMaxDays).padStart(2, "0")}`;
+  }
+
+  // Clamped target day minus 1
+  const clampedD = Math.min(startD, targetMonthMaxDays);
+  const endD = clampedD - 1;
+  return `${targetY}-${String(targetM).padStart(2, "0")}-${String(endD).padStart(2, "0")}`;
+}
+
+export interface EffectiveWarrantyResolution {
+  startDate: string;
+  endDate: string;
+  durationMonths: number;
+  provider: string;
+  dateValid: boolean;
+  isDerived: boolean;
+  source: "warranty_record" | "warranty_snapshot" | "extracted_document" | "manual_entry" | "product_purchase_date" | "none";
+}
+
+/**
+ * Resolves effective warranty dates across linked WarrantyRecord, saved snapshot,
+ * explicitly extracted invoice fields, linked document evidence, and product purchaseDate.
+ * Derives inclusive expiry only when valid start date and duration exist.
+ */
+export function resolveEffectiveWarrantyDates(context: {
+  warranty?: WarrantyRecord | null;
+  warrantySnapshot?: WarrantyRecord | null;
+  product?: ProductItem | null;
+  supportingDocumentRecords?: Array<{
+    id?: string;
+    fileName?: string;
+    documentType?: DocumentType | string;
+    extractionResult?: DocumentExtractionResult;
+    extractedWarrantyExcerpt?: string;
+  }> | null;
+  documents?: UploadedDocument[] | null;
+}): EffectiveWarrantyResolution {
+  const { warranty, warrantySnapshot, product, supportingDocumentRecords, documents } = context;
+
+  let startDate = "";
+  let endDate = "";
+  let durationMonths = 0;
+  let provider = "";
+  let source: EffectiveWarrantyResolution["source"] = "none";
+
+  // 1. Resolve from linked WarrantyRecord first
+  if (warranty) {
+    if (warranty.startDate?.trim()) startDate = warranty.startDate.trim();
+    if (warranty.endDate?.trim()) endDate = warranty.endDate.trim();
+    if (Number(warranty.durationMonths) > 0) durationMonths = Number(warranty.durationMonths);
+    if (warranty.provider?.trim()) provider = warranty.provider.trim();
+    if (startDate || endDate || durationMonths) {
+      source =
+        warranty.verificationStatus === "manual_unverified" || warranty.entrySource === "manual"
+          ? "manual_entry"
+          : "warranty_record";
+    }
+  }
+
+  // 2. Fall back to saved warranty snapshot
+  if ((!startDate || !endDate || !durationMonths) && warrantySnapshot) {
+    if (!startDate && warrantySnapshot.startDate?.trim()) startDate = warrantySnapshot.startDate.trim();
+    if (!endDate && warrantySnapshot.endDate?.trim()) endDate = warrantySnapshot.endDate.trim();
+    if (!durationMonths && Number(warrantySnapshot.durationMonths) > 0) {
+      durationMonths = Number(warrantySnapshot.durationMonths);
+    }
+    if (!provider && warrantySnapshot.provider?.trim()) provider = warrantySnapshot.provider.trim();
+    if (source === "none" && (startDate || endDate || durationMonths)) {
+      source = "warranty_snapshot";
+    }
+  }
+
+  // 3. Check explicitly extracted invoice warranty fields and linked document evidence
+  const candidateDocs = [
+    ...(Array.isArray(supportingDocumentRecords) ? supportingDocumentRecords : []),
+    ...(Array.isArray(documents) ? documents : []),
+  ];
+
+  for (const doc of candidateDocs) {
+    const ext = doc.extractionResult;
+    if (ext?.warranty) {
+      const w = ext.warranty;
+      if (!startDate && w.start_date?.trim()) startDate = w.start_date.trim();
+      if (!endDate && w.end_date?.trim()) endDate = w.end_date.trim();
+      if (!durationMonths && Number(w.duration_months) > 0) durationMonths = Number(w.duration_months);
+      if (!provider && w.provider?.trim()) provider = w.provider.trim();
+    }
+    if (!startDate && ext?.purchase?.purchase_date?.trim()) {
+      startDate = ext.purchase.purchase_date.trim();
+    }
+    const excerpt =
+      "extractedWarrantyExcerpt" in doc
+        ? (doc as { extractedWarrantyExcerpt?: string }).extractedWarrantyExcerpt
+        : undefined;
+    if (excerpt) {
+      const startMatch = /Start Date:\s*(\d{4}-\d{2}-\d{2})/i.exec(excerpt);
+      if (!startDate && startMatch) startDate = startMatch[1];
+      const endMatch = /Expiry Date:\s*(\d{4}-\d{2}-\d{2})/i.exec(excerpt);
+      if (!endDate && endMatch) endDate = endMatch[1];
+      const durMatch = /Duration:\s*(\d+)\s*months?/i.exec(excerpt);
+      if (!durationMonths && durMatch) durationMonths = Number(durMatch[1]);
+      const provMatch = /Provider:\s*([^|]+)/i.exec(excerpt);
+      if (!provider && provMatch) provider = provMatch[1].trim();
+    }
+    if (source === "none" && (startDate || endDate || durationMonths)) {
+      source = "extracted_document";
+    }
+  }
+
+  // 4. Fall back to product purchaseDate and brand
+  if (!startDate && product?.purchaseDate?.trim()) {
+    startDate = product.purchaseDate.trim();
+    if (source === "none") source = "product_purchase_date";
+  }
+  if (!provider && product?.brand?.trim()) {
+    provider = product.brand.trim();
+  }
+
+  // If duration is still missing but we have an invoice document or product with default 12-mo
+  if (!durationMonths && (source === "extracted_document" || (warranty && warranty.verificationStatus === "extracted_from_invoice"))) {
+    durationMonths = 12;
+  }
+
+  // 5. Derive expiry only when a valid start date and duration exist
+  let isDerived = false;
+  if (startDate && durationMonths > 0) {
+    const derived = deriveWarrantyExpiryDate(startDate, durationMonths);
+    if (derived) {
+      if (!endDate || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        endDate = derived;
+        isDerived = true;
+      }
+    }
+  }
+
+  // Validate end date
+  const endMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(endDate);
+  let dateValid = false;
+  if (endMatch) {
+    const y = Number(endMatch[1]);
+    const m = Number(endMatch[2]);
+    const d = Number(endMatch[3]);
+    dateValid = m >= 1 && m <= 12 && d >= 1 && d <= getDaysInMonth(y, m);
+  }
+
+  return {
+    startDate,
+    endDate,
+    durationMonths,
+    provider: provider || product?.brand || "Manufacturer",
+    dateValid,
+    isDerived,
+    source,
+  };
+}
+
+/**
+ * Resolves an effective WarrantyRecord, enriching missing fields from snapshots,
+ * extracted documents, or product purchase dates.
+ */
+export function resolveEffectiveWarranty(
+  product?: ProductItem | null,
+  explicitWarranty?: WarrantyRecord | null,
+  allWarranties?: WarrantyRecord[] | null,
+  linkedDocs?: UploadedDocument[] | null,
+  warrantySnapshot?: WarrantyRecord | null
+): WarrantyRecord | undefined {
+  const warrantiesList = Array.isArray(allWarranties) ? allWarranties : [];
+  const liveWarranty =
+    explicitWarranty ||
+    (product?.warrantyId ? warrantiesList.find((w) => w.id === product.warrantyId) : undefined) ||
+    (product?.id ? warrantiesList.find((w) => w.productId === product.id) : undefined);
+
+  const res = resolveEffectiveWarrantyDates({
+    warranty: liveWarranty,
+    warrantySnapshot,
+    product,
+    documents: linkedDocs,
+  });
+
+  if (!liveWarranty && !warrantySnapshot && !res.startDate && !res.endDate && !res.durationMonths) {
+    return undefined;
+  }
+
+  const base = liveWarranty || warrantySnapshot;
+  if (base) {
+    return {
+      ...base,
+      provider: base.provider?.trim() || res.provider,
+      startDate: base.startDate?.trim() || res.startDate,
+      endDate: base.endDate?.trim() || res.endDate,
+      durationMonths: base.durationMonths || res.durationMonths,
+    };
+  }
+
+  if (product) {
+    return {
+      id: product.warrantyId || `warr_auto_${product.id}`,
+      productId: product.id,
+      userId: product.userId,
+      provider: res.provider,
+      warrantyType: "manufacturer",
+      durationMonths: res.durationMonths || 12,
+      startDate: res.startDate,
+      endDate: res.endDate,
+      partsCoverage: "Parts covered subject to manufacturer policy terms",
+      labourCoverage: "Labour covered subject to manufacturer policy terms",
+      exclusions: [],
+      conditions: [],
+      claimProcedure: "Contact provider support or authorised service centre",
+      requiredDocuments: ["Proof of purchase (invoice/receipt)"],
+      serviceContacts: {},
+      verificationStatus: "extracted_from_invoice",
+      hasPolicyDocument: false,
+      createdAt: product.createdAt,
+      updatedAt: product.updatedAt,
+    };
+  }
+
+  return undefined;
 }
 
 /**
@@ -598,6 +855,8 @@ export function findMatchingExistingProduct(
     model?: string;
     invoiceNumber?: string;
     name?: string;
+    purchaseDate?: string;
+    retailer?: string;
   }
 ): ProductItem | undefined {
   const cleanSerial = String(candidate.serialNumber || "").trim().toLowerCase();
@@ -619,7 +878,7 @@ export function findMatchingExistingProduct(
   }
 
   if (cleanInvoice.length >= 3 && cleanBrand) {
-    return existingProducts.find((p) => {
+    const byInvoice = existingProducts.find((p) => {
       const pInv = String(p.invoiceNumber || "").trim().toLowerCase();
       const pBrand = String(p.brand || "").trim().toLowerCase();
       if (!pInv || pInv !== cleanInvoice || pBrand !== cleanBrand) return false;
@@ -628,6 +887,70 @@ export function findMatchingExistingProduct(
       }
       return true;
     });
+    if (byInvoice) return byInvoice;
+  }
+
+  // Multi-attribute conservative matching when serial and invoice are absent
+  const cleanName = String(candidate.name || "").trim().toLowerCase();
+  const cleanDate = String(candidate.purchaseDate || "").trim().toLowerCase();
+  const cleanRetailer = String(candidate.retailer || "").trim().toLowerCase();
+
+  if (cleanBrand && cleanBrand.length >= 2) {
+    const brandMatches = existingProducts.filter((p) => {
+      const pBrand = String(p.brand || "").trim().toLowerCase();
+      return (
+        pBrand === cleanBrand ||
+        (pBrand.length > 3 && cleanBrand.includes(pBrand)) ||
+        (cleanBrand.length > 3 && pBrand.includes(cleanBrand))
+      );
+    });
+
+    if (brandMatches.length > 0) {
+      if (cleanModel && cleanModel.length >= 2 && cleanDate) {
+        const byModelAndDate = brandMatches.find((p) => {
+          const pModel = String(p.model || "").trim().toLowerCase();
+          const pDate = String(p.purchaseDate || "").trim().toLowerCase();
+          return pModel === cleanModel && pDate === cleanDate;
+        });
+        if (byModelAndDate) return byModelAndDate;
+      }
+
+      if (cleanModel && cleanModel.length >= 2 && cleanRetailer && cleanRetailer.length >= 3) {
+        const byModelAndRetailer = brandMatches.find((p) => {
+          const pModel = String(p.model || "").trim().toLowerCase();
+          const pRet = String(p.retailer || "").trim().toLowerCase();
+          return (
+            pModel === cleanModel &&
+            (pRet === cleanRetailer || pRet.includes(cleanRetailer) || cleanRetailer.includes(pRet))
+          );
+        });
+        if (byModelAndRetailer) return byModelAndRetailer;
+      }
+
+      if (cleanName && cleanName.length >= 4 && cleanDate) {
+        const byNameAndDate = brandMatches.find((p) => {
+          const pName = String(p.name || "").trim().toLowerCase();
+          const pDate = String(p.purchaseDate || "").trim().toLowerCase();
+          return (
+            pDate === cleanDate &&
+            (pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName))
+          );
+        });
+        if (byNameAndDate) return byNameAndDate;
+      }
+
+      if (cleanModel && cleanModel.length >= 3 && cleanName && cleanName.length >= 4) {
+        const byModelAndName = brandMatches.find((p) => {
+          const pModel = String(p.model || "").trim().toLowerCase();
+          const pName = String(p.name || "").trim().toLowerCase();
+          return (
+            pModel === cleanModel &&
+            (pName === cleanName || pName.includes(cleanName) || cleanName.includes(pName))
+          );
+        });
+        if (byModelAndName) return byModelAndName;
+      }
+    }
   }
 
   return undefined;

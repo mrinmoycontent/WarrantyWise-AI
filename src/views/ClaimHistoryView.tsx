@@ -18,13 +18,14 @@ import {
   X,
   FileQuestion,
   TrendingUp,
+  RotateCcw,
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
-import { deleteClaimAsync, saveClaimAsync } from "../services/storageService.ts";
+import { deleteClaimAsync, saveClaimAsync, clearClaimsAsync } from "../services/storageService.ts";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { normalizeSavedClaimRecord } from "../utils/claimSanitizer.ts";
 import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
@@ -58,6 +59,29 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   const [activeModalTab, setActiveModalTab] = useState<"letter" | "coverage" | "evidence" | "actions" | "citations">("letter");
   const [copied, setCopied] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
+  const [isClearing, setIsClearing] = useState(false);
+  const [clearSuccessMessage, setClearSuccessMessage] = useState<string | null>(null);
+
+  const handleClearClaims = async () => {
+    const totalCount = claims.length;
+    if (totalCount === 0) return;
+    const confirmMessage = `Are you sure you want to clear all ${totalCount} claim record${totalCount > 1 ? "s" : ""} from your Claims Vault? Products, warranties, and documents will NOT be affected.`;
+    if (!window.confirm(confirmMessage)) return;
+
+    setIsClearing(true);
+    setClaimError(null);
+    setClearSuccessMessage(null);
+    try {
+      const deletedCount = await clearClaimsAsync();
+      setSelectedClaim(null);
+      setClearSuccessMessage(`Successfully cleared ${deletedCount} claim record${deletedCount > 1 ? "s" : ""} from your vault.`);
+      setTimeout(() => setClearSuccessMessage(null), 4000);
+    } catch (err) {
+      setClaimError(err instanceof Error ? err.message : "Failed to clear claims. Please retry.");
+    } finally {
+      setIsClearing(false);
+    }
+  };
 
   const getNormalizedRecord = (claim: ClaimRecord) => {
     return normalizeSavedClaimRecord(claim, { products, warranties, documents });
@@ -131,16 +155,37 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => onNavigate("claim-copilot")}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <Sparkles className="w-4 h-4" />
-          <span>New Claim Copilot</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {claims.length > 0 && (
+            <button
+              onClick={handleClearClaims}
+              disabled={isClearing}
+              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Clear all claims from Claims Vault"
+            >
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <span>{isClearing ? "Clearing..." : "Clear Claims"}</span>
+            </button>
+          )}
+
+          <button
+            onClick={() => onNavigate("claim-copilot")}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>New Claim Copilot</span>
+          </button>
+        </div>
       </div>
 
-      {/* Error Banner */}
+      {/* Status Banners */}
+      {clearSuccessMessage && (
+        <div role="status" className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+          <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{clearSuccessMessage}</span>
+        </div>
+      )}
+
       {claimError && (
         <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -149,20 +194,32 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
       )}
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
-        {["all", "potentially_covered", "potentially_excluded", "expired", "approved", "resolved"].map((st) => (
+      <div className="flex items-center justify-between gap-2 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
+        <div className="flex items-center gap-1">
+          {["all", "potentially_covered", "potentially_excluded", "expired", "approved", "resolved"].map((st) => (
+            <button
+              key={st}
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                statusFilter === st
+                  ? "bg-white text-slate-900 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {st === "all" ? "All Claims" : st.replace("_", " ").toUpperCase()}
+            </button>
+          ))}
+        </div>
+        {statusFilter !== "all" && (
           <button
-            key={st}
-            onClick={() => setStatusFilter(st)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-              statusFilter === st
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
+            onClick={() => setStatusFilter("all")}
+            className="px-2.5 py-1 text-xs text-blue-700 hover:text-blue-900 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+            title="Reset to All Claims"
           >
-            {st === "all" ? "All Claims" : st.replace("_", " ").toUpperCase()}
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Filter</span>
           </button>
-        ))}
+        )}
       </div>
 
       {/* Claims List */}

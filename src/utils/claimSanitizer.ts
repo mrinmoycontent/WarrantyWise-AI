@@ -24,6 +24,11 @@ import {
   resolveEffectiveDocumentType,
 } from "./documentClassification.ts";
 import { buildProductSpecificRecommendedActions } from "./claimSafety.ts";
+import {
+  deriveWarrantyExpiryDate,
+  resolveEffectiveWarrantyDates,
+  resolveEffectiveWarranty,
+} from "./warrantyExtraction.ts";
 
 export interface ClaimSupportingDocumentInput {
   id?: string;
@@ -91,11 +96,7 @@ export function parseCalendarUtcMs(dateStr?: string | null): number | null {
 
 export function deriveExpiryYmd(startDate?: string, durationMonths?: number): string {
   if (!startDate?.trim() || !durationMonths || durationMonths <= 0) return "";
-  const ms = parseCalendarUtcMs(startDate);
-  if (ms === null) return "";
-  const d = new Date(ms);
-  d.setUTCMonth(d.getUTCMonth() + Math.floor(durationMonths));
-  return d.toISOString().split("T")[0];
+  return deriveWarrantyExpiryDate(startDate, durationMonths);
 }
 
 function normalizeTextKey(text: string): string {
@@ -320,19 +321,38 @@ export function sanitizeClaimAnalysis(
   request: ClaimCopilotRequest
 ): ClaimCopilotAnalysis {
   const ctx = resolvePolicyAndInvoiceContext(request);
-  const warranty = request.warranty;
   const {
     classifiedDocs,
     purchaseDocs,
     policyDocs,
     serviceDocs,
     isManualWarranty,
-    isInvoiceWarranty,
     hasVerifiedPolicyDocument,
     verifiedPolicyText,
     invoiceWarrantyText,
     policyRefMatchesPurchaseDoc,
   } = ctx;
+
+  const isInvoiceWarranty =
+    ctx.isInvoiceWarranty ||
+    (!ctx.isManualWarranty && policyDocs.length === 0 && purchaseDocs.length > 0);
+
+  const dateRes = resolveEffectiveWarrantyDates({
+    warranty: request.warranty,
+    product: request.product,
+    supportingDocumentRecords: request.supportingDocumentRecords,
+  });
+
+  const effectiveWarranty =
+    request.warranty ||
+    resolveEffectiveWarranty(
+      request.product,
+      request.warranty,
+      undefined,
+      undefined
+    );
+
+  const warranty = effectiveWarranty;
 
   const purchaseFileNamesLower = new Set(purchaseDocs.map((d) => d.fileName.trim().toLowerCase()));
   const attachedFileNamesLower = new Set(classifiedDocs.map((d) => d.fileName.trim().toLowerCase()));
@@ -351,14 +371,15 @@ export function sanitizeClaimAnalysis(
   const containsPolicyText = Boolean(hasVerifiedPolicyDocument && verifiedPolicyText);
   const actualExclusions = Array.isArray(warranty?.exclusions) ? warranty!.exclusions.filter(Boolean) : [];
 
-  const recordedStart = warranty?.startDate?.trim() || "";
+  const recordedStart = dateRes.startDate || warranty?.startDate?.trim() || "";
   const recordedEnd =
+    dateRes.endDate ||
     warranty?.endDate?.trim() ||
-    deriveExpiryYmd(recordedStart, Number(warranty?.durationMonths) || 0);
+    deriveExpiryYmd(recordedStart, Number(warranty?.durationMonths) || dateRes.durationMonths || 0);
   const endUtc = parseCalendarUtcMs(recordedEnd);
   const now = new Date();
   const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const dateValid = endUtc !== null;
+  const dateValid = dateRes.dateValid || endUtc !== null;
   const validity: ClaimCopilotAnalysis["warranty_validity"] = !dateValid
     ? "insufficient_information"
     : endUtc! < todayUtc
@@ -387,6 +408,11 @@ export function sanitizeClaimAnalysis(
     : [];
 
   // Tier 2: Potential Coverage requires real supporting uploaded evidence (policy quote OR honest invoice-printed term)
+  const durationMonths = Number(warranty?.durationMonths) || dateRes.durationMonths || 12;
+  const durLabel = `${durationMonths}-month`;
+  const invoiceOnlyConditionText =
+    `The invoice records a ${durLabel} manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions.`;
+
   const potentialCoverage = (analysis.coverage_assessment?.potential_coverage || [])
     .filter((item) => {
       const q = item.supporting_clause?.exact_supporting_text;
@@ -397,11 +423,36 @@ export function sanitizeClaimAnalysis(
     .map((item) => {
       const q = item.supporting_clause?.exact_supporting_text;
       const fromPolicy = containsPolicyText && verifiedPolicyQuote(q);
+
+      const strippedCondition = (item.conditions_needed || "")
+        .replace(
+          /\(Printed on proof of purchase only; obtain official warranty policy wording to confirm defect terms\.\)/g,
+          ""
+        )
+        .trim();
+
+      const conditions_needed = fromPolicy
+        ? strippedCondition
+        : invoiceOnlyConditionText;
+
+      const isUnsupportedAssertion =
+        !containsPolicyText ||
+        /\b(typically a covered manufacturer defect|unless caused by physical or liquid damage)\b/i.test(
+          item.reasoning || ""
+        ) ||
+        /\b(typically covered.*physical or liquid)\b/i.test(item.reasoning || "") ||
+        /\b(liquid\s*damage|physical\s*(damage|impact|drop)|unauthorized\s*(software|modification|rooting))\b/i.test(
+          item.reasoning || ""
+        );
+
+      const reasoning = isUnsupportedAssertion
+        ? "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording."
+        : item.reasoning;
+
       return {
         ...item,
-        conditions_needed: fromPolicy
-          ? item.conditions_needed
-          : `${item.conditions_needed ? `${item.conditions_needed} ` : ""}(Printed on proof of purchase only; obtain official warranty policy wording to confirm defect terms.)`.trim(),
+        reasoning,
+        conditions_needed,
         supporting_clause: {
           ...item.supporting_clause!,
           document_name: fromPolicy
@@ -422,12 +473,12 @@ export function sanitizeClaimAnalysis(
         exact_supporting_text: invoiceWarrantyText,
         is_verified_clause: false,
         source_type: "uploaded_document",
-        relevance: "Explicitly printed warranty information on the proof of purchase invoice; not a complete warranty policy handbook.",
+        relevance:
+          "Explicitly printed warranty information on the proof of purchase invoice; not a complete warranty policy handbook.",
       },
-      conditions_needed:
-        "Supply official manufacturer warranty policy terms to confirm defect eligibility, repair scope, and exclusions.",
+      conditions_needed: invoiceOnlyConditionText,
       reasoning:
-        "The proof of purchase states basic warranty details, which indicate potential eligibility subject to full written policy terms.",
+        "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording.",
     });
   }
 
@@ -793,7 +844,13 @@ export function sanitizeClaimAnalysis(
     `Purchase date: ${request.product.purchaseDate || "Not provided"}`,
     `Retailer: ${request.product.retailer || "Not provided"}`,
     `Recorded warranty start date: ${recordedStart ? `${recordedStart} (${warrantyDateNote})` : "Not provided"}`,
-    `Recorded warranty expiry date: ${recordedEnd ? `${recordedEnd} (${warrantyDateNote})` : "Not provided"}`,
+    `Recorded warranty expiry date: ${
+      recordedEnd
+        ? containsPolicyText
+          ? `${recordedEnd} (from attached warranty document)`
+          : `${recordedEnd} — recorded, but not independently verified against official policy terms.`
+        : "Not provided"
+    }`,
     `Issue date: ${request.problemDate || "Not provided"}`,
     "",
     "Primary issue reported:",
@@ -804,19 +861,23 @@ export function sanitizeClaimAnalysis(
     claimBodyLines.push("", "Additional symptoms observed:", ...uniqueSymptoms.map((symptom) => `- ${symptom}`));
   }
 
-  const uniqueAttachmentLabels = classifiedDocs.map((d) => `${d.fileName} — ${d.roleLabel}`);
+  const uniqueAttachmentLabels = [
+    ...classifiedDocs.map((d) => `${d.fileName} — ${d.roleLabel}`),
+    ...(!containsPolicyText && policyDocs.length === 0 ? ["Warranty Policy: Not Provided"] : []),
+  ];
   const policyCitationLines = verifiedCoverage.map((item) => {
     const c = item.supporting_clause;
     const pagePart = c.page_number ? ` (Page ${c.page_number})` : "";
     return `- ${c.document_name}${pagePart}: "${c.exact_supporting_text}"`;
   });
 
+  const uniquePurchaseNames = Array.from(new Set(purchaseDocs.map((d) => d.fileName)));
   claimBodyLines.push("", "Supporting documents referenced:");
   claimBodyLines.push(
-    `- Proof of purchase: ${purchaseDocs.length > 0 ? purchaseDocs.map((d) => d.fileName).join(", ") : "Not Provided"}`
+    `- Proof of purchase: ${uniquePurchaseNames.length > 0 ? uniquePurchaseNames.join(", ") : "Not Provided"}`
   );
   claimBodyLines.push(
-    `- Warranty policy document: ${validPolicyRef ? validPolicyRef : "Not Provided"}`
+    `- Warranty Policy: ${validPolicyRef ? validPolicyRef : "Not Provided"}`
   );
   if (serviceDocs.length > 0) {
     claimBodyLines.push(`- Service / diagnostic record: ${serviceDocs.map((d) => d.fileName).join(", ")}`);
@@ -1075,35 +1136,16 @@ function resolveWarrantyForSavedClaim(
   claim: ClaimRecord,
   product: ProductItem,
   explicitWarranty?: WarrantyRecord,
-  warranties: WarrantyRecord[] = []
+  warranties: WarrantyRecord[] = [],
+  documents: UploadedDocument[] = []
 ): WarrantyRecord | undefined {
-  const liveWarranty =
-    explicitWarranty ||
-    (product.warrantyId ? warranties.find((w) => w.id === product.warrantyId) : undefined) ||
-    (claim.warrantyId ? warranties.find((w) => w.id === claim.warrantyId) : undefined) ||
-    warranties.find((w) => w.productId === product.id) ||
-    (claim.productId !== product.id ? warranties.find((w) => w.productId === claim.productId) : undefined);
-
-  const snapshot = claim.warrantySnapshot;
-  if (liveWarranty && snapshot) {
-    return {
-      ...snapshot,
-      ...liveWarranty,
-      provider: liveWarranty.provider?.trim() || snapshot.provider?.trim() || "",
-      startDate: liveWarranty.startDate?.trim() || snapshot.startDate?.trim() || "",
-      endDate: liveWarranty.endDate?.trim() || snapshot.endDate?.trim() || "",
-      durationMonths: liveWarranty.durationMonths || snapshot.durationMonths,
-      policyTermsExcerpt: liveWarranty.policyTermsExcerpt?.trim() || snapshot.policyTermsExcerpt?.trim(),
-      policyDocumentId: liveWarranty.policyDocumentId || snapshot.policyDocumentId,
-      warrantyDocumentRef: liveWarranty.warrantyDocumentRef || snapshot.warrantyDocumentRef,
-      sourceDocumentId: liveWarranty.sourceDocumentId || snapshot.sourceDocumentId,
-      sourceDocumentName: liveWarranty.sourceDocumentName || snapshot.sourceDocumentName,
-      sourceDocumentType: liveWarranty.sourceDocumentType || snapshot.sourceDocumentType,
-      hasPolicyDocument: liveWarranty.hasPolicyDocument ?? snapshot.hasPolicyDocument,
-      verificationStatus: liveWarranty.verificationStatus || snapshot.verificationStatus,
-    };
-  }
-  return liveWarranty || snapshot;
+  return resolveEffectiveWarranty(
+    product,
+    explicitWarranty,
+    warranties,
+    documents,
+    claim.warrantySnapshot
+  );
 }
 
 /**
@@ -1135,7 +1177,8 @@ export function normalizeSavedClaimRecord(
     claim,
     product,
     context.warranty,
-    context.warranties || []
+    context.warranties || [],
+    context.documents || []
   );
 
   const linkedDocs = getLinkedDocumentsForProduct(

@@ -55,6 +55,7 @@ import {
   buildWarrantyRecordFromExtraction,
   findMatchingExistingProduct,
   mergeScanIntoExistingProductAndWarranty,
+  deriveWarrantyExpiryDate,
 } from "../utils/warrantyExtraction.ts";
 import {
   getDocumentRoleLabel,
@@ -191,13 +192,12 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
     }
   };
 
-  // Recalculate end date from start date + duration months
+  // Recalculate end date from start date + duration months using calendar-clamped inclusive convention
   const recalculateEndDate = (start: string, months: number) => {
     if (!start) return;
-    const d = new Date(start);
-    if (!isNaN(d.getTime())) {
-      d.setMonth(d.getMonth() + months);
-      setEndDate(d.toISOString().split("T")[0]);
+    const derived = deriveWarrantyExpiryDate(start, months);
+    if (derived) {
+      setEndDate(derived);
     }
   };
 
@@ -209,13 +209,12 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       recalculateEndDate(purchaseDate, durationMonths);
       setHasExplicitEndDate(true);
     } else if (basis === "pending_verification") {
-      setStartDate("");
-      setEndDate("");
+      // Pending verification must not erase previously recorded dates
       setHasExplicitEndDate(false);
     }
   };
 
-  // Check matching existing product by serial or brand+model+invoice
+  // Check matching existing product by serial, invoice, or multi-attribute matching
   useEffect(() => {
     const match = findMatchingExistingProduct(getProducts(), {
       serialNumber,
@@ -223,6 +222,8 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       model,
       invoiceNumber,
       name,
+      purchaseDate,
+      retailer,
     });
     if (match) {
       setMatchingExistingProduct(match);
@@ -233,7 +234,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       setMatchingExistingProduct(null);
       setDuplicateWarning(null);
     }
-  }, [serialNumber, brand, model, invoiceNumber, name]);
+  }, [serialNumber, brand, model, invoiceNumber, name, purchaseDate, retailer]);
 
   // File validator helper
   const validateFile = (file: File): string | null => {

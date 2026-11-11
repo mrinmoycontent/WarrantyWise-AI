@@ -1,0 +1,1044 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { test, describe, after } from "node:test";
+import assert from "node:assert/strict";
+import { terminate } from "firebase/firestore";
+import { db } from "../services/firebase.ts";
+
+if (typeof globalThis.localStorage === "undefined") {
+  const store = new Map<string, string>();
+  globalThis.localStorage = {
+    getItem: (key: string) => store.get(key) || null,
+    setItem: (key: string, val: string) => store.set(key, String(val)),
+    removeItem: (key: string) => store.delete(key),
+    clear: () => store.clear(),
+    key: (index: number) => Array.from(store.keys())[index] || null,
+    get length() {
+      return store.size;
+    },
+  } as Storage;
+}
+
+import {
+  deriveWarrantyExpiryDate,
+  isLeapYear,
+  getDaysInMonth,
+  findMatchingExistingProduct,
+  isWarrantyPolicyVerified,
+  resolveEffectiveWarrantyDates,
+  resolveEffectiveWarranty,
+} from "../utils/warrantyExtraction.ts";
+
+import {
+  deriveExpiryYmd,
+  areSymptomsSemanticallySame,
+  deduplicateStringsByMeaning,
+  normalizeSavedClaimRecord,
+  sanitizeClaimAnalysis,
+} from "../utils/claimSanitizer.ts";
+
+import {
+  classifySupportingDocuments,
+  getLinkedDocumentsForProduct,
+} from "../utils/documentClassification.ts";
+
+import {
+  parseSafeApiResponse,
+  ApiClientError,
+} from "../services/apiClient.ts";
+
+import {
+  clearClaimsAsync,
+  getClaims,
+  saveClaim,
+  getProducts,
+  saveProduct,
+} from "../services/storageService.ts";
+
+import type {
+  ProductItem,
+  ClaimRecord,
+  WarrantyRecord,
+  UploadedDocument,
+  ClaimCopilotAnalysis,
+  DocumentExtractionResult,
+} from "../types/warranty.ts";
+
+describe("Universal Warranty Date Calculations & Month-End Clamping", () => {
+  test("Leap year detection works accurately", () => {
+    assert.equal(isLeapYear(2024), true);
+    assert.equal(isLeapYear(2020), true);
+    assert.equal(isLeapYear(2000), true);
+    assert.equal(isLeapYear(2025), false);
+    assert.equal(isLeapYear(2026), false);
+    assert.equal(isLeapYear(2100), false);
+  });
+
+  test("Days in month are accurate for leap and non-leap years", () => {
+    assert.equal(getDaysInMonth(2024, 2), 29);
+    assert.equal(getDaysInMonth(2025, 2), 28);
+    assert.equal(getDaysInMonth(2026, 4), 30);
+    assert.equal(getDaysInMonth(2026, 1), 31);
+    assert.equal(getDaysInMonth(2026, 8), 31);
+    assert.equal(getDaysInMonth(2026, 9), 30);
+  });
+
+  test("Inclusive anniversary convention: 2026-10-15 + 12 months = 2027-10-14", () => {
+    const end = deriveWarrantyExpiryDate("2026-10-15", 12);
+    assert.equal(end, "2027-10-14");
+    assert.equal(deriveExpiryYmd("2026-10-15", 12), "2027-10-14");
+  });
+
+  test("Leap year handling: 2024-02-29 + 12 months = 2025-02-28", () => {
+    const end = deriveWarrantyExpiryDate("2024-02-29", 12);
+    assert.equal(end, "2025-02-28");
+  });
+
+  test("Month-end clamping: 2024-01-31 + 1 month = 2024-02-29 (leap year)", () => {
+    const end = deriveWarrantyExpiryDate("2024-01-31", 1);
+    assert.equal(end, "2024-02-29");
+  });
+
+  test("Month-end clamping: 2025-01-31 + 1 month = 2025-02-28 (non-leap year)", () => {
+    const end = deriveWarrantyExpiryDate("2025-01-31", 1);
+    assert.equal(end, "2025-02-28");
+  });
+
+  test("Month-end clamping: 2026-08-31 + 1 month = 2026-09-30 (prevents JS Date rollover to Oct 1)", () => {
+    const end = deriveWarrantyExpiryDate("2026-08-31", 1);
+    assert.equal(end, "2026-09-30");
+  });
+
+  test("First of month inclusive convention: 2026-01-01 + 12 months = 2026-12-31", () => {
+    const end = deriveWarrantyExpiryDate("2026-01-01", 12);
+    assert.equal(end, "2026-12-31");
+  });
+});
+
+describe("Duplicate Product Prevention & Conservative Matching", () => {
+  const existingVault: ProductItem[] = [
+    {
+      id: "prod_1",
+      userId: "user_test",
+      name: "Galaxy S24 Ultra",
+      brand: "Samsung",
+      model: "SM-S928B",
+      serialNumber: "R5CW10ABCDE",
+      category: "Mobile",
+      purchaseDate: "2024-03-15",
+      retailer: "Samsung Official Store",
+      purchasePrice: 129999,
+      currency: "INR",
+      invoiceNumber: "INV-2024-8891",
+      createdAt: "2024-03-15T10:00:00Z",
+      updatedAt: "2024-03-15T10:00:00Z",
+      status: "active",
+      documentIds: [],
+    },
+    {
+      id: "prod_2",
+      userId: "user_test",
+      name: "Bravia 4K OLED",
+      brand: "Sony",
+      model: "XR-65A80L",
+      serialNumber: "PENDING-SERIAL",
+      category: "TV & Home Entertainment",
+      purchaseDate: "2024-06-20",
+      retailer: "Croma Electronics",
+      purchasePrice: 184990,
+      currency: "INR",
+      invoiceNumber: "",
+      createdAt: "2024-06-20T10:00:00Z",
+      updatedAt: "2024-06-20T10:00:00Z",
+      status: "active",
+      documentIds: [],
+    },
+  ];
+
+  test("Matches existing product by exact serial number", () => {
+    const match = findMatchingExistingProduct(existingVault, {
+      serialNumber: "R5CW10ABCDE",
+      brand: "Samsung",
+    });
+    assert.ok(match);
+    assert.equal(match.id, "prod_1");
+  });
+
+  test("Matches existing product by brand + invoice number", () => {
+    const match = findMatchingExistingProduct(existingVault, {
+      invoiceNumber: "INV-2024-8891",
+      brand: "Samsung",
+      serialNumber: "PENDING-SERIAL",
+    });
+    assert.ok(match);
+    assert.equal(match.id, "prod_1");
+  });
+
+  test("Matches conservative multi-attribute when serial and invoice are absent", () => {
+    const match = findMatchingExistingProduct(existingVault, {
+      brand: "Sony",
+      model: "XR-65A80L",
+      purchaseDate: "2024-06-20",
+      serialNumber: "",
+      invoiceNumber: "",
+    });
+    assert.ok(match);
+    assert.equal(match.id, "prod_2");
+  });
+
+  test("Does not match unrelated products", () => {
+    const match = findMatchingExistingProduct(existingVault, {
+      brand: "Apple",
+      model: "iPhone 16 Pro",
+      purchaseDate: "2024-09-20",
+    });
+    assert.equal(match, undefined);
+  });
+});
+
+describe("Claim Copilot Product Context & Product Name Resolution", () => {
+  test("Never substitutes claim.title for product name when product is unavailable", () => {
+    const orphanedClaim: ClaimRecord = {
+      id: "claim_orphaned_1",
+      productId: "non_existent_prod",
+      userId: "user_test",
+      title: "Warranty assessment request: Samsung Galaxy S24 Ultra",
+      reportedProblem: "Display flickering",
+      problemDate: "2026-05-10",
+      symptoms: ["Screen flicker"],
+      status: "insufficient_information",
+      userApproved: false,
+      submissionDate: "2026-05-10T10:00:00Z",
+      createdAt: "2026-05-10T10:00:00Z",
+      updatedAt: "2026-05-10T10:00:00Z",
+    };
+
+    const normalized = normalizeSavedClaimRecord(orphanedClaim, { products: [], warranties: [] });
+    assert.equal(normalized.hasResolvedProduct, false);
+    assert.equal(normalized.product.name, "Product record unavailable");
+    assert.notEqual(normalized.product.name, orphanedClaim.title);
+  });
+
+  test("Uses productSnapshot from saved claim if active product is missing", () => {
+    const snapshotClaim: ClaimRecord = {
+      id: "claim_snapshot_1",
+      productId: "deleted_prod_1",
+      userId: "user_test",
+      title: "Warranty assessment request: Dell XPS 15",
+      reportedProblem: "Battery swelling",
+      problemDate: "2026-07-01",
+      symptoms: ["Battery issue"],
+      status: "insufficient_information",
+      productSnapshot: {
+        id: "deleted_prod_1",
+        userId: "user_test",
+        name: "Dell XPS 15 9530",
+        brand: "Dell",
+        model: "XPS 9530",
+        serialNumber: "8HK30X2",
+        category: "Computing",
+        purchaseDate: "2023-11-10",
+        retailer: "Dell India Online",
+        purchasePrice: 219000,
+        currency: "INR",
+        invoiceNumber: "DEL-9921",
+        createdAt: "2023-11-10T10:00:00Z",
+        updatedAt: "2023-11-10T10:00:00Z",
+        status: "active",
+        documentIds: [],
+      },
+      userApproved: false,
+      submissionDate: "2026-07-01T10:00:00Z",
+      createdAt: "2026-07-01T10:00:00Z",
+      updatedAt: "2026-07-01T10:00:00Z",
+    };
+
+    const normalized = normalizeSavedClaimRecord(snapshotClaim, { products: [], warranties: [] });
+    assert.equal(normalized.hasResolvedProduct, true);
+    assert.equal(normalized.product.name, "Dell XPS 15 9530");
+    assert.equal(normalized.product.serialNumber, "8HK30X2");
+  });
+});
+
+describe("Claim Letter & Evidence Classification Sanitization", () => {
+  const dummyProduct: ProductItem = {
+    id: "p_test_1",
+    userId: "u1",
+    name: "Pixel 9 Pro",
+    brand: "Google",
+    model: "G2YBB",
+    serialNumber: "3A291JEHN0021",
+    category: "Mobile",
+    purchaseDate: "2024-10-15",
+    retailer: "Google Store India",
+    purchasePrice: 109999,
+    currency: "INR",
+    invoiceNumber: "GS-IND-8831",
+    createdAt: "2024-10-15T00:00:00Z",
+    updatedAt: "2024-10-15T00:00:00Z",
+    status: "active",
+    documentIds: ["doc_invoice_1"],
+  };
+
+  const invoiceDoc: UploadedDocument = {
+    id: "doc_invoice_1",
+    productId: "p_test_1",
+    userId: "u1",
+    fileName: "Google_Store_Invoice_8831.pdf",
+    fileSize: 102400,
+    fileDataUrl: "",
+    verifiedByUser: true,
+    mimeType: "application/pdf",
+    documentType: "invoice",
+    uploadedAt: "2024-10-15T00:00:00Z",
+  };
+
+  test("Proof of purchase is listed once, and Warranty Policy: Not Provided is shown when policy doc is absent", () => {
+    const invoiceWarranty: WarrantyRecord = {
+      id: "w_test_1",
+      productId: "p_test_1",
+      userId: "u1",
+      provider: "Google India Pvt Ltd",
+      warrantyType: "manufacturer",
+      durationMonths: 12,
+      startDate: "2024-10-15",
+      endDate: "2025-10-14",
+      commencementBasis: "purchase_date",
+      partsCoverage: "Hardware defects",
+      labourCoverage: "Authorised service centre",
+      exclusions: [],
+      conditions: [],
+      claimProcedure: "",
+      requiredDocuments: [],
+      serviceContacts: {},
+      hasPolicyDocument: false,
+      verificationStatus: "extracted_from_invoice",
+      sourceDocumentId: "doc_invoice_1",
+      sourceDocumentName: "Google_Store_Invoice_8831.pdf",
+      sourceDocumentType: "invoice",
+      createdAt: "2024-10-15T00:00:00Z",
+      updatedAt: "2024-10-15T00:00:00Z",
+    };
+
+    const analysis = sanitizeClaimAnalysis(
+      {
+        claim_status: "potentially_covered",
+        summary: "Preliminary check",
+        warranty_validity: "valid",
+        coverage_assessment: {
+          confirmed_coverage: [],
+          potential_coverage: [],
+          potential_exclusions: [],
+          unknown_information: [],
+        },
+        coverage_analysis: {
+          covered_aspects: [],
+          cited_clauses: [],
+          reasoning: "Test",
+        },
+        exclusion_analysis: {
+          potential_exclusions: [],
+          cited_exclusions: [],
+          risk_rating: "low",
+          reasoning: "Test",
+        },
+        missing_information: [],
+        follow_up_questions: [],
+        risk_flags: [],
+        recommended_actions: [],
+        evidence_checklist: [],
+        claim_draft: {
+          subject: "Test",
+          recipient_type: "Test",
+          body: "Test",
+          evidence_attachments_list: [],
+          requested_resolution: "Test",
+          legal_basis_summary: "Test",
+        },
+        requires_human_verification: true,
+        verification_notes: "Test",
+        final_assessment: {
+          status: "potentially_covered",
+          overall_reasoning: "Test",
+          supporting_clauses: [],
+          evidence_gaps: [],
+          confidence_score: 0.5,
+          uncertainty_factors: [],
+          recommended_actions: [],
+          requires_human_verification: true,
+          human_verification_reasons: [],
+        },
+      },
+      {
+        product: dummyProduct,
+        warranty: invoiceWarranty,
+        reportedProblem: "Device will not power on or charge",
+        problemDate: "2025-05-10",
+        symptoms: ["No power", "Won't turn on", "Screen stays black"],
+        supportingDocuments: [invoiceDoc.id],
+        supportingDocumentRecords: [
+          {
+            id: invoiceDoc.id,
+            fileName: invoiceDoc.fileName,
+            documentType: "invoice",
+          },
+        ],
+      }
+    );
+
+    // Enforce single listing under Proof of purchase
+    const body = analysis.claim_draft.body;
+    assert.match(body, /- Proof of purchase: Google_Store_Invoice_8831\.pdf/);
+    // Enforce Warranty Policy: Not Provided
+    assert.match(body, /- Warranty Policy: Not Provided/);
+    assert.ok(analysis.claim_draft.evidence_attachments_list.includes("Warranty Policy: Not Provided"));
+
+    // Verify 0 potential exclusions when no policy document exists (does not fabricate generic exclusions)
+    assert.equal(analysis.coverage_assessment.potential_exclusions.length, 0);
+
+    // Verify policyVerified returns false when only invoice is present
+    const isPolicyVerified = isWarrantyPolicyVerified(invoiceWarranty, [invoiceDoc]);
+    assert.equal(isPolicyVerified, false);
+  });
+
+  test("Semantic deduplication suppresses duplicate symptom concepts", () => {
+    assert.equal(
+      areSymptomsSemanticallySame("Device will not power on", "No power"),
+      true
+    );
+    assert.equal(
+      areSymptomsSemanticallySame("Screen won't turn on", "Won't power on"),
+      true
+    );
+    assert.equal(
+      areSymptomsSemanticallySame("Battery draining fast", "Battery draining quickly"),
+      true
+    );
+    assert.equal(
+      areSymptomsSemanticallySame("Screen won't turn on", "Microphone not working"),
+      false
+    );
+
+    // Test symptom filtering logic as performed by Claim Copilot:
+    const primaryIssue = "Device will not power on or charge";
+    const rawSymptoms = ["No power", "Won't turn on", "Screen flicker", "Display glitch"];
+    const filteredSymptoms: string[] = [];
+    for (const s of rawSymptoms) {
+      if (areSymptomsSemanticallySame(primaryIssue, s)) continue;
+      if (filteredSymptoms.some((existing) => areSymptomsSemanticallySame(existing, s))) continue;
+      filteredSymptoms.push(s);
+    }
+    // "No power" & "Won't turn on" match primary issue; "Display glitch" matches "Screen flicker". Only 1 distinct symptom remains!
+    assert.equal(filteredSymptoms.length, 1);
+    assert.equal(filteredSymptoms[0], "Screen flicker");
+  });
+});
+
+describe("API Client Response Parsing & Error Handling", () => {
+  test("Rejects HTML error pages with API_ROUTING_ERROR and does not parse as JSON", async () => {
+    const htmlResponse = new Response("<!doctype html><html><body>Error</body></html>", {
+      status: 404,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+
+    await assert.rejects(
+      async () => {
+        await parseSafeApiResponse(htmlResponse, "Endpoint failed");
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof ApiClientError);
+        assert.equal(err.code, "API_ROUTING_ERROR");
+        assert.match(err.message, /returned an HTML page instead of JSON/);
+        return true;
+      }
+    );
+  });
+
+  test("Parses valid JSON response without error", async () => {
+    const jsonResponse = new Response(
+      JSON.stringify({
+        data: { success: true, count: 42 },
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+
+    const result = await parseSafeApiResponse<{ success: boolean; count: number }>(
+      jsonResponse,
+      "Failed to read"
+    );
+    assert.deepEqual(result, { success: true, count: 42 });
+  });
+});
+
+describe("Tier 2 Potential Coverage Sanitization & Disclaimer Deduplication", () => {
+  const dummyProduct: ProductItem = {
+    id: "p_test_t2",
+    userId: "u1",
+    name: "Smartphone Handset",
+    brand: "BrandX",
+    model: "BX-100",
+    serialNumber: "SN-998811",
+    category: "Mobile",
+    purchaseDate: "2024-01-10",
+    retailer: "Retail Store",
+    purchasePrice: 49999,
+    currency: "INR",
+    invoiceNumber: "INV-9988",
+    createdAt: "2024-01-10T00:00:00Z",
+    updatedAt: "2024-01-10T00:00:00Z",
+    status: "active",
+    documentIds: ["doc_inv_t2"],
+  };
+
+  const invoiceDoc: UploadedDocument = {
+    id: "doc_inv_t2",
+    productId: "p_test_t2",
+    userId: "u1",
+    fileName: "Tax_Invoice.pdf",
+    fileSize: 50000,
+    fileDataUrl: "",
+    verifiedByUser: true,
+    mimeType: "application/pdf",
+    documentType: "invoice",
+    uploadedAt: "2024-01-10T00:00:00Z",
+  };
+
+  const invoiceWarranty: WarrantyRecord = {
+    id: "w_test_t2",
+    productId: "p_test_t2",
+    userId: "u1",
+    provider: "BrandX",
+    warrantyType: "manufacturer",
+    durationMonths: 12,
+    startDate: "2024-01-10",
+    endDate: "2025-01-09",
+    commencementBasis: "purchase_date",
+    partsCoverage: "Parts covered",
+    labourCoverage: "Labour covered",
+    exclusions: [],
+    conditions: [],
+    claimProcedure: "",
+    requiredDocuments: [],
+    serviceContacts: {},
+    hasPolicyDocument: false,
+    verificationStatus: "extracted_from_invoice",
+    sourceDocumentId: "doc_inv_t2",
+    sourceDocumentName: "Tax_Invoice.pdf",
+    sourceDocumentType: "invoice",
+    createdAt: "2024-01-10T00:00:00Z",
+    updatedAt: "2024-01-10T00:00:00Z",
+  };
+
+  test("Replaces unsupported 'No Power is typically a covered manufacturer defect unless caused by physical or liquid damage' assertion", () => {
+    const analysis = sanitizeClaimAnalysis(
+      {
+        claim_status: "potentially_covered",
+        summary: "Preliminary review",
+        warranty_validity: "valid",
+        coverage_assessment: {
+          confirmed_coverage: [],
+          potential_coverage: [
+            {
+              aspect: "No Power Defect",
+              reasoning: "No Power is typically a covered manufacturer defect unless caused by physical or liquid damage.",
+              conditions_needed: "Prerequisites needed",
+              supporting_clause: {
+                document_name: "Tax_Invoice.pdf",
+                exact_supporting_text: "12 months warranty",
+                is_verified_clause: false,
+                source_type: "uploaded_document",
+                relevance: "Invoice warranty statement",
+              },
+            },
+          ],
+          potential_exclusions: [],
+          unknown_information: [],
+        },
+        coverage_analysis: { covered_aspects: [], cited_clauses: [], reasoning: "Test" },
+        exclusion_analysis: { potential_exclusions: [], cited_exclusions: [], risk_rating: "low", reasoning: "Test" },
+        missing_information: [],
+        follow_up_questions: [],
+        risk_flags: [],
+        recommended_actions: [],
+        evidence_checklist: [],
+        claim_draft: { subject: "Test", recipient_type: "Test", body: "Test", evidence_attachments_list: [], requested_resolution: "Test", legal_basis_summary: "Test" },
+        requires_human_verification: true,
+        verification_notes: "Test",
+        final_assessment: { status: "potentially_covered", overall_reasoning: "Test", supporting_clauses: [], evidence_gaps: [], confidence_score: 0.5, uncertainty_factors: [], recommended_actions: [], requires_human_verification: true, human_verification_reasons: [] },
+      },
+      {
+        product: dummyProduct,
+        warranty: invoiceWarranty,
+        reportedProblem: "Device will not turn on",
+        problemDate: "2024-06-15",
+        symptoms: ["No power"],
+        supportingDocuments: [invoiceDoc.id],
+        supportingDocumentRecords: [{ id: invoiceDoc.id, fileName: invoiceDoc.fileName, documentType: "invoice" }],
+      }
+    );
+
+    const pc = analysis.coverage_assessment.potential_coverage;
+    assert.equal(pc.length, 1);
+    assert.equal(
+      pc[0].reasoning,
+      "The product has a recorded manufacturer warranty period based on the purchase invoice. Whether the reported no-power defect is covered depends on the manufacturer's applicable warranty terms and assessment. Coverage cannot be confirmed without the official policy wording."
+    );
+    // Neutral condition replaces entire conditions_needed without unsupported exclusion assumptions
+    assert.equal(
+      pc[0].conditions_needed,
+      "The invoice records a 12-month manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions."
+    );
+    assert.ok(!pc[0].conditions_needed.includes("liquid"));
+    assert.ok(!pc[0].conditions_needed.includes("physical"));
+    assert.ok(!pc[0].conditions_needed.includes("unauthorized"));
+  });
+});
+
+describe("Deterministic Acceptance Tests — Tier 2 Neutral Condition & Tier 4 Expiry Date Recovery", () => {
+  const invoiceDoc: UploadedDocument = {
+    id: "doc_inv_det",
+    productId: "prod_det_1",
+    userId: "user_test",
+    fileName: "Tax_Invoice_2026.pdf",
+    fileSize: 105000,
+    fileDataUrl: "",
+    verifiedByUser: true,
+    mimeType: "application/pdf",
+    documentType: "invoice",
+    uploadedAt: "2026-10-15T00:00:00Z",
+    extractionResult: {
+      document_type: "invoice",
+      product_name: "Samsung Galaxy S24",
+      brand: "Samsung",
+      purchase_date: "2026-10-15",
+      warranty: {
+        provider: "Samsung",
+        duration_months: 12,
+        start_date: "2026-10-15",
+        end_date: "2027-10-14",
+      },
+    } as unknown as DocumentExtractionResult,
+  };
+
+  const productWithInvoice: ProductItem = {
+    id: "prod_det_1",
+    userId: "user_test",
+    name: "Samsung Galaxy S24",
+    brand: "Samsung",
+    model: "SM-S921B",
+    serialNumber: "SN-S24-DET-01",
+    category: "Mobile",
+    purchaseDate: "2026-10-15",
+    retailer: "Retailer",
+    purchasePrice: 79999,
+    currency: "INR",
+    invoiceNumber: "INV-DET-01",
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+    status: "active",
+    documentIds: [invoiceDoc.id],
+  };
+
+  const recordedWarranty: WarrantyRecord = {
+    id: "warr_det_1",
+    productId: "prod_det_1",
+    userId: "user_test",
+    provider: "Samsung",
+    warrantyType: "manufacturer",
+    durationMonths: 12,
+    startDate: "2026-10-15",
+    endDate: "2027-10-14",
+    commencementBasis: "purchase_date",
+    partsCoverage: "Standard parts coverage",
+    labourCoverage: "Standard labour coverage",
+    exclusions: [],
+    conditions: [],
+    claimProcedure: "Contact provider",
+    requiredDocuments: ["Invoice"],
+    serviceContacts: {},
+    hasPolicyDocument: false,
+    verificationStatus: "extracted_from_invoice",
+    sourceDocumentId: invoiceDoc.id,
+    sourceDocumentName: invoiceDoc.fileName,
+    sourceDocumentType: "invoice",
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+  };
+
+  test("Invoice-only 12-month warranty with recorded dates & missing policy document produces neutral Tier 2 and no false expiry gap", () => {
+    // Model generated dirty analysis with unsupported exclusions and liquid/software assumptions
+    const dirtyModelAnalysis: ClaimCopilotAnalysis = {
+      claim_status: "potentially_covered",
+      summary: "Model summary",
+      warranty_validity: "valid",
+      coverage_assessment: {
+        confirmed_coverage: [],
+        potential_coverage: [
+          {
+            aspect: "No Power Issue",
+            reasoning: "No Power is typically a covered manufacturer defect unless caused by physical or liquid damage.",
+            conditions_needed: "Device must not have liquid damage, physical impact, or unauthorized software modifications.",
+            supporting_clause: {
+              document_name: "Tax_Invoice_2026.pdf",
+              exact_supporting_text: "12 months warranty",
+              is_verified_clause: false,
+              source_type: "uploaded_document",
+              relevance: "Invoice warranty note",
+            },
+          },
+        ],
+        potential_exclusions: [
+          {
+            exclusion_text: "Liquid damage and unauthorized software modification",
+            risk_level: "high",
+            why_not_automatic_rejection: "Must verify facts",
+            mitigation_or_clarification: "Provide inspection report",
+          },
+        ],
+        unknown_information: [
+          {
+            item: "Warranty expiry date is not verified",
+            impact_on_coverage: "Unknown expiry",
+            suggested_clarification: "Check expiry",
+          },
+        ],
+      },
+      coverage_analysis: { covered_aspects: [], cited_clauses: [], reasoning: "Test" },
+      exclusion_analysis: { potential_exclusions: [], cited_exclusions: [], risk_rating: "low", reasoning: "Test" },
+      missing_information: ["Warranty expiry date is not verified"],
+      follow_up_questions: [],
+      risk_flags: [],
+      recommended_actions: [],
+      evidence_checklist: [],
+      claim_draft: { subject: "Test", recipient_type: "Test", body: "Test", evidence_attachments_list: [], requested_resolution: "Test", legal_basis_summary: "Test" },
+      requires_human_verification: true,
+      verification_notes: "Test",
+      final_assessment: { status: "potentially_covered", overall_reasoning: "Test", supporting_clauses: [], evidence_gaps: [], confidence_score: 0.5, uncertainty_factors: [], recommended_actions: [], requires_human_verification: true, human_verification_reasons: [] },
+    };
+
+    const sanitized = sanitizeClaimAnalysis(dirtyModelAnalysis, {
+      product: productWithInvoice,
+      warranty: recordedWarranty,
+      reportedProblem: "Phone will not turn on / No power",
+      problemDate: "2027-01-10",
+      symptoms: ["No power"],
+      supportingDocuments: [invoiceDoc.id],
+      supportingDocumentRecords: [{ id: invoiceDoc.id, fileName: invoiceDoc.fileName, documentType: "invoice" }],
+    });
+
+    // 1. One neutral Tier 2 condition
+    const pc = sanitized.coverage_assessment.potential_coverage;
+    assert.equal(pc.length, 1);
+    assert.equal(
+      pc[0].conditions_needed,
+      "The invoice records a 12-month manufacturer warranty period. Whether the reported no-power defect is covered depends on the manufacturer's official written warranty terms and provider assessment. The invoice does not establish defect eligibility or exclusions."
+    );
+
+    // 2. No unsupported exclusion assumptions
+    assert.ok(!pc[0].conditions_needed.includes("liquid"));
+    assert.ok(!pc[0].conditions_needed.includes("physical"));
+    assert.ok(!pc[0].conditions_needed.includes("unauthorized"));
+    assert.ok(!pc[0].reasoning.includes("liquid"));
+    assert.ok(!pc[0].reasoning.includes("physical"));
+    assert.equal(sanitized.coverage_assessment.potential_exclusions.length, 0);
+
+    // 3. Exactly one missing-policy Tier 4 item
+    const unknownItems = sanitized.coverage_assessment.unknown_information;
+    assert.equal(unknownItems.length, 1);
+    assert.equal(
+      unknownItems[0].item,
+      "Official warranty policy terms not supplied (only purchase invoice warranty info is available)."
+    );
+
+    // 4. No false expiry-date gap
+    assert.ok(!unknownItems.some((u) => u.item.toLowerCase().includes("expiry")));
+    assert.ok(!sanitized.final_assessment.evidence_gaps.some((g) => g.toLowerCase().includes("expiry")));
+
+    // 5. Correct recorded expiry note
+    assert.match(
+      unknownItems[0].impact_on_coverage,
+      /2027-10-14 — recorded, but not independently verified against official policy terms\./
+    );
+    assert.match(
+      sanitized.claim_draft.body,
+      /Recorded warranty expiry date: 2027-10-14 — recorded, but not independently verified against official policy terms\./
+    );
+  });
+
+  test("Invoice excerpt available when WarrantyRecord is temporarily unresolved", () => {
+    // WarrantyRecord is undefined, but invoice document has extracted warranty information
+    const dates = resolveEffectiveWarrantyDates({
+      warranty: undefined,
+      product: productWithInvoice,
+      supportingDocumentRecords: [
+        {
+          id: invoiceDoc.id,
+          fileName: invoiceDoc.fileName,
+          documentType: "invoice",
+          extractedWarrantyExcerpt:
+            "Provider: Samsung | Duration: 12 months | Start Date: 2026-10-15 | Expiry Date: 2027-10-14",
+        },
+      ],
+    });
+
+    assert.equal(dates.startDate, "2026-10-15");
+    assert.equal(dates.endDate, "2027-10-14");
+    assert.equal(dates.durationMonths, 12);
+    assert.equal(dates.dateValid, true);
+
+    const effective = resolveEffectiveWarranty(
+      productWithInvoice,
+      undefined,
+      [],
+      [invoiceDoc]
+    );
+    assert.ok(effective);
+    assert.equal(effective?.startDate, "2026-10-15");
+    assert.equal(effective?.endDate, "2027-10-14");
+    assert.equal(effective?.durationMonths, 12);
+  });
+
+  test("Saved Claim History with a warranty snapshot recovers resolved dates", () => {
+    const historicalClaim: ClaimRecord = {
+      id: "claim_hist_1",
+      productId: productWithInvoice.id,
+      userId: productWithInvoice.userId,
+      title: "Warranty assessment request: Samsung Galaxy S24",
+      reportedProblem: "Device will not power on",
+      problemDate: "2027-01-10",
+      symptoms: ["No power"],
+      status: "insufficient_information",
+      warrantySnapshot: recordedWarranty,
+      userApproved: false,
+      submissionDate: "2027-01-10T00:00:00Z",
+      createdAt: "2027-01-10T00:00:00Z",
+      updatedAt: "2027-01-10T00:00:00Z",
+    };
+
+    // No live warranty passed in context; only snapshot
+    const normalized = normalizeSavedClaimRecord(historicalClaim, {
+      product: productWithInvoice,
+      warranties: [],
+      documents: [invoiceDoc],
+    });
+
+    assert.ok(normalized.warranty);
+    assert.equal(normalized.warranty?.startDate, "2026-10-15");
+    assert.equal(normalized.warranty?.endDate, "2027-10-14");
+    assert.equal(normalized.analysis.warranty_validity, "valid");
+
+    // No false expiry gap in unknown_information
+    const unknown = normalized.analysis.coverage_assessment.unknown_information;
+    assert.ok(!unknown.some((u) => u.item.toLowerCase().includes("expiry")));
+  });
+
+  test("Manual warranty date preservation derives inclusive anniversary correctly", () => {
+    const manualWarranty: WarrantyRecord = {
+      ...recordedWarranty,
+      id: "warr_manual_1",
+      startDate: "2026-05-01",
+      endDate: "",
+      durationMonths: 24,
+      entrySource: "manual",
+      verificationStatus: "manual_unverified",
+      hasPolicyDocument: false,
+    };
+
+    const res = resolveEffectiveWarrantyDates({
+      warranty: manualWarranty,
+      product: productWithInvoice,
+    });
+
+    assert.equal(res.startDate, "2026-05-01");
+    // 2026-05-01 + 24 months = 2028-04-30 (inclusive anniversary)
+    assert.equal(res.endDate, "2028-04-30");
+    assert.equal(res.dateValid, true);
+    assert.equal(res.source, "manual_entry");
+  });
+});
+
+describe("Samsung Galaxy S24 Regression Fixture & Recorded Expiry Note", () => {
+  const samsungProduct: ProductItem = {
+    id: "prod_s24_reg",
+    userId: "user_test",
+    name: "Samsung Galaxy S24 5G (256 GB)",
+    brand: "Samsung",
+    model: "SM-S921B",
+    serialNumber: "TEST-S24-001",
+    category: "Mobile",
+    purchaseDate: "2026-10-15",
+    retailer: "Samsung Official Store",
+    purchasePrice: 79999,
+    currency: "INR",
+    invoiceNumber: "INV-SAM-2026-1015",
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+    status: "active",
+    documentIds: ["doc_sam_invoice"],
+  };
+
+  const samsungInvoiceDoc: UploadedDocument = {
+    id: "doc_sam_invoice",
+    productId: "prod_s24_reg",
+    userId: "user_test",
+    fileName: "Samsung_Official_Invoice.pdf",
+    fileSize: 120000,
+    fileDataUrl: "",
+    verifiedByUser: true,
+    mimeType: "application/pdf",
+    documentType: "invoice",
+    uploadedAt: "2026-10-15T00:00:00Z",
+  };
+
+  const samsungWarranty: WarrantyRecord = {
+    id: "warr_s24_reg",
+    productId: "prod_s24_reg",
+    userId: "user_test",
+    provider: "Samsung",
+    warrantyType: "manufacturer",
+    durationMonths: 12,
+    startDate: "2026-10-15",
+    endDate: "2027-10-14",
+    commencementBasis: "purchase_date",
+    partsCoverage: "12 Months standard manufacturer warranty",
+    labourCoverage: "Authorised Samsung service centres",
+    exclusions: [],
+    conditions: [],
+    claimProcedure: "",
+    requiredDocuments: [],
+    serviceContacts: { phone: "1800-40-SAMSUNG" },
+    hasPolicyDocument: false,
+    verificationStatus: "extracted_from_invoice",
+    sourceDocumentId: "doc_sam_invoice",
+    sourceDocumentName: "Samsung_Official_Invoice.pdf",
+    sourceDocumentType: "invoice",
+    createdAt: "2026-10-15T00:00:00Z",
+    updatedAt: "2026-10-15T00:00:00Z",
+  };
+
+  test("Samsung Galaxy S24 dates calculate 2026-10-15 + 12 months = 2027-10-14", () => {
+    const derived = deriveWarrantyExpiryDate(samsungWarranty.startDate, samsungWarranty.durationMonths);
+    assert.equal(derived, "2027-10-14");
+  });
+
+  test("Samsung Galaxy S24 Claim Copilot displays exact recorded expiry note", () => {
+    const analysis = sanitizeClaimAnalysis(
+      {
+        claim_status: "potentially_covered",
+        summary: "Samsung assessment check",
+        warranty_validity: "valid",
+        coverage_assessment: {
+          confirmed_coverage: [],
+          potential_coverage: [],
+          potential_exclusions: [],
+          unknown_information: [],
+        },
+        coverage_analysis: { covered_aspects: [], cited_clauses: [], reasoning: "Test" },
+        exclusion_analysis: { potential_exclusions: [], cited_exclusions: [], risk_rating: "low", reasoning: "Test" },
+        missing_information: [],
+        follow_up_questions: [],
+        risk_flags: [],
+        recommended_actions: [],
+        evidence_checklist: [],
+        claim_draft: { subject: "Test", recipient_type: "Test", body: "Test", evidence_attachments_list: [], requested_resolution: "Test", legal_basis_summary: "Test" },
+        requires_human_verification: true,
+        verification_notes: "Test",
+        final_assessment: { status: "potentially_covered", overall_reasoning: "Test", supporting_clauses: [], evidence_gaps: [], confidence_score: 0.5, uncertainty_factors: [], recommended_actions: [], requires_human_verification: true, human_verification_reasons: [] },
+      },
+      {
+        product: samsungProduct,
+        warranty: samsungWarranty,
+        reportedProblem: "Device will not power on / Screen black",
+        problemDate: "2027-02-10",
+        symptoms: ["No power"],
+        supportingDocuments: [samsungInvoiceDoc.id],
+        supportingDocumentRecords: [{ id: samsungInvoiceDoc.id, fileName: samsungInvoiceDoc.fileName, documentType: "invoice" }],
+      }
+    );
+
+    // Verify unknown information displays the recorded expiry note
+    const unknownItems = analysis.coverage_assessment.unknown_information;
+    const policyGap = unknownItems.find((u) => u.item.includes("warranty policy"));
+    assert.ok(policyGap);
+    assert.match(
+      policyGap.impact_on_coverage,
+      /Warranty expiry date: 2027-10-14 — recorded, but not independently verified against official policy terms\./
+    );
+
+    // Verify letter draft contains the note
+    assert.match(
+      analysis.claim_draft.body,
+      /Warranty expiry date: 2027-10-14 — recorded, but not independently verified against official policy terms\./
+    );
+  });
+});
+
+describe("Claims Vault Clear Operation", () => {
+  test("clearClaimsAsync clears claims without wiping products or documents", async () => {
+    // Seed a product and claim in local storage
+    const testProd: ProductItem = {
+      id: "prod_clear_test",
+      userId: "u_clear",
+      name: "Test Laptop",
+      brand: "BrandY",
+      model: "BY-1",
+      serialNumber: "SN-CLEAR-1",
+      category: "Computing",
+      purchaseDate: "2024-05-01",
+      retailer: "Online",
+      purchasePrice: 50000,
+      currency: "INR",
+      invoiceNumber: "INV-C1",
+      createdAt: "2024-05-01T00:00:00Z",
+      updatedAt: "2024-05-01T00:00:00Z",
+      status: "active",
+      documentIds: [],
+    };
+    localStorage.setItem("warrantywise_demo_mode_v2", "true");
+    saveProduct(testProd);
+
+    const testClaim: ClaimRecord = {
+      id: "claim_clear_test_1",
+      productId: "prod_clear_test",
+      userId: "u_clear",
+      title: "Test Claim 1",
+      reportedProblem: "Keypad broken",
+      problemDate: "2024-07-01",
+      symptoms: ["Keys stuck"],
+      status: "insufficient_information",
+      userApproved: false,
+      submissionDate: "2024-07-01T00:00:00Z",
+      createdAt: "2024-07-01T00:00:00Z",
+      updatedAt: "2024-07-01T00:00:00Z",
+    };
+    saveClaim(testClaim);
+
+    assert.ok(getClaims().some((c) => c.id === "claim_clear_test_1"));
+    assert.ok(getProducts().some((p) => p.id === "prod_clear_test"));
+
+    // Execute clearClaimsAsync
+    const clearedCount = await clearClaimsAsync();
+    assert.ok(clearedCount >= 1);
+    assert.equal(getClaims().length, 0);
+
+    // Verify product is PRESERVED and not deleted!
+    const productsAfter = getProducts();
+    assert.ok(productsAfter.some((p) => p.id === "prod_clear_test"));
+  });
+});
+
+after(async () => {
+  try {
+    await terminate(db);
+  } catch {
+    // Ignore
+  }
+  // Allow Node event loop to exit cleanly
+  setTimeout(() => process.exit(0), 50);
+});

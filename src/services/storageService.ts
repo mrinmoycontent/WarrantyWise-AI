@@ -43,6 +43,7 @@ import {
 } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
 import { deleteDocumentFromStorage } from "./storageUploadService.ts";
+import { deriveWarrantyExpiryDate } from "../utils/warrantyExtraction.ts";
 
 const STORAGE_KEYS = {
   USER: "warrantywise_user_v2",
@@ -349,11 +350,8 @@ function parseCalendarUtcMs(dateStr?: string | null): number | null {
 
 function deriveExpiryFromStartAndDuration(startDate?: string, durationMonths?: number): string | null {
   if (!startDate || !startDate.trim() || !durationMonths || durationMonths <= 0) return null;
-  const startMs = parseCalendarUtcMs(startDate);
-  if (startMs === null) return null;
-  const dt = new Date(startMs);
-  dt.setUTCMonth(dt.getUTCMonth() + Math.floor(durationMonths));
-  return dt.toISOString().split("T")[0];
+  const derived = deriveWarrantyExpiryDate(startDate, durationMonths);
+  return derived || null;
 }
 
 export function computeProductStatus(
@@ -1570,6 +1568,36 @@ export async function deleteClaimAsync(claimId: string): Promise<void> {
   await deleteSubcollectionDoc("claims", claimId);
   removeLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), claimId);
   notifyListeners();
+}
+
+export async function clearClaimsAsync(): Promise<number> {
+  const currentClaims = getClaims();
+  const count = currentClaims.length;
+  if (count === 0) return 0;
+
+  if (isDemoModeActive()) {
+    localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS);
+    notifyListeners();
+    return count;
+  }
+
+  if (!auth.currentUser) {
+    throw new Error("Authentication required. Please sign in with Google to clear claims.");
+  }
+
+  const uid = auth.currentUser.uid;
+  for (const claim of currentClaims) {
+    const path = `users/${uid}/claims/${claim.id}`;
+    try {
+      await deleteDoc(doc(db, "users", uid, "claims", claim.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  }
+
+  localStorage.removeItem(getKey(STORAGE_KEYS.CLAIMS_PREFIX));
+  notifyListeners();
+  return count;
 }
 
 export async function deleteDocumentAsync(docId: string): Promise<void> {

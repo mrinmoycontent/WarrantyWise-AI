@@ -270,6 +270,8 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
           model: editableProduct.model,
           invoiceNumber: editableProduct.invoice_number,
           name: editableProduct.name,
+          purchaseDate: editableProduct.purchase_date,
+          retailer: editableProduct.retailer,
         })
       : undefined;
     const matchedExistingWarranty = matchedExisting
@@ -456,6 +458,8 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     model: editableProduct.model,
     invoiceNumber: editableProduct.invoice_number,
     name: editableProduct.name,
+    purchaseDate: editableProduct.purchase_date,
+    retailer: editableProduct.retailer,
   });
 
   const handleUseCameraClick = () => {
