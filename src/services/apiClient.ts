@@ -21,6 +21,7 @@ export type ApiErrorCode =
   | "INVALID_DOCUMENT"
   | "DOCUMENT_TOO_LARGE"
   | "EXTRACTION_RESPONSE_ERROR"
+  | "API_ROUTING_ERROR"
   | "AUTH_ERROR"
   | "SERVER_ERROR";
 
@@ -63,6 +64,78 @@ async function authenticatedJsonHeaders(forceRefresh = false): Promise<Record<st
   };
 }
 
+/**
+ * Safely reads an API HTTP response without attempting to parse HTML error pages or
+ * SPA fallback documents as JSON.
+ */
+export async function parseSafeApiResponse<T>(
+  res: Response,
+  fallbackMessage: string,
+  unwrapData = true
+): Promise<T> {
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  const rawText = await res.text();
+  const looksLikeHtml =
+    contentType.includes("text/html") || /^\s*(?:<!doctype|<html)\b/i.test(rawText);
+
+  if (looksLikeHtml) {
+    throw new ApiClientError(
+      `API routing error: the server returned an HTML page instead of JSON (HTTP ${res.status || 200}). Verify the Express /api backend is running.`,
+      "API_ROUTING_ERROR",
+      res.status || 502
+    );
+  }
+
+  if (!rawText.trim()) {
+    throw new ApiClientError(
+      `${fallbackMessage} (${res.status || "empty response"})`,
+      inferCodeFromStatus(res.status),
+      res.status
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new ApiClientError(
+      `API returned a non-JSON response (${contentType || "unknown content type"}, HTTP ${res.status}).`,
+      contentType.includes("json") ? "EXTRACTION_RESPONSE_ERROR" : "API_ROUTING_ERROR",
+      res.status || 502
+    );
+  }
+
+  const parsedObj =
+    typeof parsed === "object" && parsed !== null
+      ? (parsed as {
+          error?: string;
+          code?: ApiErrorCode;
+          requestId?: string;
+          data?: T;
+        })
+      : undefined;
+
+  if (!res.ok) {
+    const code = parsedObj?.code || inferCodeFromStatus(res.status);
+    const message = parsedObj?.error || `${fallbackMessage} (${res.status})`;
+    throw new ApiClientError(message, code, res.status, parsedObj?.requestId);
+  }
+
+  if (unwrapData) {
+    if (!parsedObj || parsedObj.data === undefined) {
+      throw new ApiClientError(
+        `${fallbackMessage}: response missing structured data payload.`,
+        "EXTRACTION_RESPONSE_ERROR",
+        res.status,
+        parsedObj?.requestId
+      );
+    }
+    return parsedObj.data;
+  }
+
+  return parsed as T;
+}
+
 async function postAuthenticatedJson<T>(url: string, body: unknown, fallbackMessage: string): Promise<T> {
   const sendRequest = async (forceRefresh: boolean) => {
     const headers = await authenticatedJsonHeaders(forceRefresh);
@@ -88,19 +161,7 @@ async function postAuthenticatedJson<T>(url: string, body: unknown, fallbackMess
     );
   }
 
-  if (!res.ok) {
-    const errorData = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      code?: ApiErrorCode;
-      requestId?: string;
-    };
-    const code = errorData.code || inferCodeFromStatus(res.status);
-    const message = errorData.error || `${fallbackMessage} (${res.status})`;
-    throw new ApiClientError(message, code, res.status, errorData.requestId);
-  }
-
-  const json = (await res.json()) as { data: T };
-  return json.data;
+  return parseSafeApiResponse<T>(res, fallbackMessage, true);
 }
 
 /** Converts an extraction error into clear, actionable guidance for the UI without losing context. */
@@ -122,6 +183,8 @@ export function formatExtractionError(err: unknown): string {
         return `Document exceeds the 10 MB size limit. Upload a smaller or compressed PDF/image.${ref}`;
       case "EXTRACTION_RESPONSE_ERROR":
         return `AI response could not be parsed cleanly. Retry with a clearer scan or enter details manually.${ref}`;
+      case "API_ROUTING_ERROR":
+        return `${err.message}${ref}`;
       case "AUTH_ERROR":
         return `${err.message}${ref}`;
       case "SERVER_ERROR":
@@ -145,8 +208,7 @@ export interface HealthResponse {
 export async function checkServerHealth(): Promise<HealthResponse> {
   try {
     const res = await fetch("/api/health");
-    if (!res.ok) throw new Error(`Health check failed: ${res.statusText}`);
-    return await res.json();
+    return await parseSafeApiResponse<HealthResponse>(res, "Health check failed", false);
   } catch (err) {
     console.warn("Backend health check failed, running in resilient client mode:", err);
     return {

@@ -172,11 +172,10 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   }, [products, activeProductId, selectedProduct?.id]);
 
   const activeProduct = products.find((p) => p.id === activeProductId);
-  const activeWarranty = warranties.find(
-    (w) =>
-      (activeProduct?.warrantyId && w.id === activeProduct.warrantyId) ||
-      w.productId === activeProductId
-  );
+  const activeWarranty =
+    (activeProduct?.warrantyId
+      ? warranties.find((w) => w.id === activeProduct.warrantyId)
+      : undefined) || warranties.find((w) => w.productId === activeProductId);
   const activeDocumentsRaw = getLinkedDocumentsForProduct(documents, activeProduct, activeWarranty);
   const classifiedActiveDocs = classifySupportingDocuments(
     activeDocumentsRaw.map((d) => {
@@ -386,6 +385,7 @@ Review and approve the editable letter before external use. Warranty decisions r
     const newClaim: ClaimRecord = {
       id: `claim_${Date.now()}`,
       productId: activeProduct.id,
+      warrantyId: activeWarranty?.id,
       userId: user.id,
       title: claimTitle || editableDraft.subject || `${formatProductDisplayName(activeProduct.brand, activeProduct.name)} Claim`,
       reportedProblem,
@@ -394,6 +394,8 @@ Review and approve the editable letter before external use. Warranty decisions r
       previousRepairs,
       physicalDamage,
       status: analysis.claim_status,
+      productSnapshot: { ...activeProduct },
+      ...(activeWarranty ? { warrantySnapshot: { ...activeWarranty } } : {}),
       copilotAnalysis: analysis,
       claimDraft: {
         subject: editableDraft.subject,

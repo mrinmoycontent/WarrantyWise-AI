@@ -225,6 +225,7 @@ function AppContent() {
               onRefreshProducts={refreshProductsFromCloud}
               user={user}
               onNavigate={setCurrentView}
+              onClaimSaved={() => refreshState()}
             />
           )}
 

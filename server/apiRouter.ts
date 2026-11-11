@@ -417,6 +417,15 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
   }
 });
 
+// Return structured JSON 404 for any unmatched /api/* route instead of HTML fallback
+apiRouter.use((req: Request, res: Response) => {
+  res.status(404).json({
+    error: `API endpoint not found: ${req.method} ${req.originalUrl || req.url}`,
+    code: "SERVER_ERROR",
+    requestId: randomUUID().slice(0, 8),
+  });
+});
+
 // Ensure Express body-parser / JSON errors return structured JSON instead of HTML
 apiRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const requestId = randomUUID().slice(0, 8);

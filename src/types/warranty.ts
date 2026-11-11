@@ -348,6 +348,7 @@ export interface ClaimCopilotAnalysis {
 export interface ClaimRecord {
   id: string;
   productId: string;
+  warrantyId?: string;
   userId: string;
   title: string;
   reportedProblem: string;
@@ -356,6 +357,8 @@ export interface ClaimRecord {
   previousRepairs?: string;
   physicalDamage?: string;
   status: ClaimStatus;
+  productSnapshot?: ProductItem;
+  warrantySnapshot?: WarrantyRecord;
   copilotAnalysis?: ClaimCopilotAnalysis;
   claimDraft?: ClaimDraft;
   userApproved: boolean;

@@ -59,25 +59,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   const [copied, setCopied] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  const getProduct = (productId: string) => {
-    return products.find((p) => p.id === productId);
-  };
-
-  const getWarrantyForProduct = (product?: ProductItem) => {
-    if (!product) return undefined;
-    return warranties.find(
-      (w) => (product.warrantyId && w.id === product.warrantyId) || w.productId === product.id
-    );
-  };
-
   const getNormalizedRecord = (claim: ClaimRecord) => {
-    const product = getProduct(claim.productId);
-    const warranty = getWarrantyForProduct(product);
-    return {
-      product,
-      warranty,
-      ...normalizeSavedClaimRecord(claim, { product, warranty, documents }),
-    };
+    return normalizeSavedClaimRecord(claim, { products, warranties, documents });
   };
 
   const filteredClaims = claims.filter((c) => {
@@ -126,7 +109,10 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const normalizedSelected = selectedClaim ? getNormalizedRecord(selectedClaim) : null;
+  const activeSelectedClaim = selectedClaim
+    ? claims.find((c) => c.id === selectedClaim.id) || selectedClaim
+    : null;
+  const normalizedSelected = activeSelectedClaim ? getNormalizedRecord(activeSelectedClaim) : null;
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6">
@@ -220,7 +206,9 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                       )}
                     />
                     <span className="text-xs font-bold text-slate-900 truncate">
-                      {prod?.name || "Removed product (historical record)"}
+                      {normalized.hasResolvedProduct
+                        ? prod.name
+                        : "Removed product (historical record)"}
                     </span>
                     <span className="text-[11px] text-slate-400 font-mono">
                       Reported: {claim.problemDate}
@@ -293,7 +281,11 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   {selectedClaim.title}
                 </h2>
                 <div className="text-xs text-slate-500">
-                  Target Product: {getProduct(selectedClaim.productId)?.name || "Removed product (historical record)"} · Manifested: {selectedClaim.problemDate}
+                  Target Product:{" "}
+                  {normalizedSelected?.hasResolvedProduct
+                    ? normalizedSelected.product.name
+                    : "Removed product (historical record)"}{" "}
+                  · Manifested: {selectedClaim.problemDate}
                 </div>
               </div>
               <button
@@ -471,8 +463,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 {normalizedSelected?.analysis.recommended_actions ? (
                   <SafeActionsView
                     actions={normalizedSelected.analysis.recommended_actions}
-                    productCategory={getProduct(selectedClaim.productId)?.category}
-                    productName={getProduct(selectedClaim.productId)?.name}
+                    productCategory={normalizedSelected.product.category}
+                    productName={normalizedSelected.product.name}
                     reportedProblem={selectedClaim.reportedProblem}
                     symptoms={selectedClaim.symptoms}
                     physicalDamage={selectedClaim.physicalDamage}

@@ -484,7 +484,7 @@ export function sanitizeClaimAnalysis(
     const t = text.toLowerCase();
     if (hasPurchaseDate && /\b(purchase date|date of purchase|invoice date)\b/.test(t) && /\b(miss|not provided|unknown|absent|unverified|no purchase date)\b/.test(t)) return true;
     if (hasStartDate && /\b(warranty start|start date|commencement)\b/.test(t) && /\b(miss|not provided|unknown|absent|no start date)\b/.test(t)) return true;
-    if (dateValid && /\b(expiry date|end date|warranty expir|coverage end)\b/.test(t) && /\b(miss|not provided|unknown|absent|no expiry|not verified)\b/.test(t)) return true;
+    if (dateValid && /\b(expiry date|end date|warranty expir|coverage end|expiration date)\b/.test(t) && /\b(miss|not provided|unknown|absent|no expiry|not verified|unverified|cannot confirm|cannot be established)\b/.test(t)) return true;
     if (hasSerial && /\b(serial number|imei)\b/.test(t) && /\b(miss|not provided|unknown|absent)\b/.test(t)) return true;
     if (hasWarrantyProvider && /\b(warranty provider)\b/.test(t) && /\b(miss|not provided|unknown|absent)\b/.test(t)) return true;
     return false;
@@ -511,12 +511,17 @@ export function sanitizeClaimAnalysis(
     unknownInformation.push(item);
   };
 
+  const recordedExpiryNote =
+    !containsPolicyText && dateValid && recordedEnd
+      ? ` Warranty expiry date: ${recordedEnd} — recorded, but not independently verified against official policy terms.`
+      : "";
+
   if (!containsPolicyText) {
     if (isManualWarranty) {
       pushUnknown({
         item: "Warranty policy terms not supplied (details entered manually).",
         impact_on_coverage:
-          "Manually entered warranty dates or notes are not verified policy evidence. Official coverage clauses and exclusions cannot be confirmed without a policy document.",
+          `Manually entered warranty dates or notes are not verified policy evidence. Official coverage clauses and exclusions cannot be confirmed without a policy document.${recordedExpiryNote}`,
         suggested_clarification:
           "Upload the official warranty card or policy booklet, or request written warranty terms from the provider.",
       });
@@ -524,7 +529,7 @@ export function sanitizeClaimAnalysis(
       pushUnknown({
         item: "Official warranty policy terms not supplied (only purchase invoice warranty info is available).",
         impact_on_coverage:
-          "A purchase invoice establishes purchase and basic printed terms, but full written coverage clauses and exclusions remain unavailable until policy documentation is provided.",
+          `A purchase invoice establishes purchase and basic printed terms, but full written coverage clauses and exclusions remain unavailable until policy documentation is provided.${recordedExpiryNote}`,
         suggested_clarification:
           "Upload the manufacturer's warranty card or policy booklet, or request official written terms before dispatch.",
       });
@@ -532,7 +537,7 @@ export function sanitizeClaimAnalysis(
       pushUnknown({
         item: "Official warranty policy terms not supplied.",
         impact_on_coverage:
-          "Coverage clauses, claim conditions, and applicable exclusions cannot be confirmed without policy terms.",
+          `Coverage clauses, claim conditions, and applicable exclusions cannot be confirmed without policy terms.${recordedExpiryNote}`,
         suggested_clarification:
           "Upload the manufacturer's warranty card or policy booklet, or obtain the written terms from the provider.",
       });
@@ -823,7 +828,7 @@ export function sanitizeClaimAnalysis(
   if (!containsPolicyText) {
     claimBodyLines.push(
       "",
-      "Policy document note: No separate official warranty policy booklet or card has been supplied with this request. Any warranty duration or dates referenced above come from purchase records or customer entry."
+      `Policy document note: No separate official warranty policy booklet or card has been supplied with this request. Any warranty duration or dates referenced above come from purchase records or customer entry.${recordedExpiryNote}`
     );
   }
 
@@ -1009,50 +1014,139 @@ function buildEmptyAnalysisShell(claim: ClaimRecord): ClaimCopilotAnalysis {
   };
 }
 
+function resolveProductForSavedClaim(
+  claim: ClaimRecord,
+  liveProduct?: ProductItem
+): { product: ProductItem; hasResolvedProduct: boolean } {
+  const snapshot = claim.productSnapshot;
+  if (liveProduct && snapshot) {
+    return {
+      hasResolvedProduct: true,
+      product: {
+        ...snapshot,
+        ...liveProduct,
+        name: liveProduct.name?.trim() || snapshot.name?.trim() || "Product record unavailable",
+        brand: liveProduct.brand?.trim() || snapshot.brand?.trim() || "",
+        model: liveProduct.model?.trim() || snapshot.model?.trim() || "",
+        serialNumber: liveProduct.serialNumber?.trim() || snapshot.serialNumber?.trim() || "",
+        category: liveProduct.category?.trim() || snapshot.category?.trim() || "Electronics",
+        purchaseDate: liveProduct.purchaseDate?.trim() || snapshot.purchaseDate?.trim() || "",
+        retailer: liveProduct.retailer?.trim() || snapshot.retailer?.trim() || "",
+        invoiceNumber: liveProduct.invoiceNumber?.trim() || snapshot.invoiceNumber?.trim() || "",
+        warrantyId: liveProduct.warrantyId || snapshot.warrantyId,
+        documentIds: Array.from(
+          new Set([...(snapshot.documentIds || []), ...(liveProduct.documentIds || [])].filter(Boolean))
+        ),
+      },
+    };
+  }
+  if (liveProduct) {
+    return { product: liveProduct, hasResolvedProduct: true };
+  }
+  if (snapshot) {
+    return { product: snapshot, hasResolvedProduct: true };
+  }
+
+  // Never fall back to claim.title (which is a claim subject such as "Warranty assessment request: ...")
+  return {
+    hasResolvedProduct: false,
+    product: {
+      id: claim.productId,
+      userId: claim.userId,
+      name: "Product record unavailable",
+      brand: "",
+      model: "",
+      serialNumber: "",
+      category: "Electronics",
+      purchaseDate: "",
+      retailer: "",
+      purchasePrice: 0,
+      currency: "INR",
+      invoiceNumber: "",
+      createdAt: claim.createdAt,
+      updatedAt: claim.updatedAt,
+      status: "pending_verification",
+      documentIds: [],
+    },
+  };
+}
+
+function resolveWarrantyForSavedClaim(
+  claim: ClaimRecord,
+  product: ProductItem,
+  explicitWarranty?: WarrantyRecord,
+  warranties: WarrantyRecord[] = []
+): WarrantyRecord | undefined {
+  const liveWarranty =
+    explicitWarranty ||
+    (product.warrantyId ? warranties.find((w) => w.id === product.warrantyId) : undefined) ||
+    (claim.warrantyId ? warranties.find((w) => w.id === claim.warrantyId) : undefined) ||
+    warranties.find((w) => w.productId === product.id) ||
+    (claim.productId !== product.id ? warranties.find((w) => w.productId === claim.productId) : undefined);
+
+  const snapshot = claim.warrantySnapshot;
+  if (liveWarranty && snapshot) {
+    return {
+      ...snapshot,
+      ...liveWarranty,
+      provider: liveWarranty.provider?.trim() || snapshot.provider?.trim() || "",
+      startDate: liveWarranty.startDate?.trim() || snapshot.startDate?.trim() || "",
+      endDate: liveWarranty.endDate?.trim() || snapshot.endDate?.trim() || "",
+      durationMonths: liveWarranty.durationMonths || snapshot.durationMonths,
+      policyTermsExcerpt: liveWarranty.policyTermsExcerpt?.trim() || snapshot.policyTermsExcerpt?.trim(),
+      policyDocumentId: liveWarranty.policyDocumentId || snapshot.policyDocumentId,
+      warrantyDocumentRef: liveWarranty.warrantyDocumentRef || snapshot.warrantyDocumentRef,
+      sourceDocumentId: liveWarranty.sourceDocumentId || snapshot.sourceDocumentId,
+      sourceDocumentName: liveWarranty.sourceDocumentName || snapshot.sourceDocumentName,
+      sourceDocumentType: liveWarranty.sourceDocumentType || snapshot.sourceDocumentType,
+      hasPolicyDocument: liveWarranty.hasPolicyDocument ?? snapshot.hasPolicyDocument,
+      verificationStatus: liveWarranty.verificationStatus || snapshot.verificationStatus,
+    };
+  }
+  return liveWarranty || snapshot;
+}
+
 /**
  * Normalizes a persisted ClaimRecord (including legacy Firestore or demo claims)
- * against current product, warranty, and document metadata for Claim History rendering.
+ * against current product, warranty, and document metadata (or saved snapshots)
+ * for Claim History rendering.
  */
 export function normalizeSavedClaimRecord(
   claim: ClaimRecord,
   context: {
     product?: ProductItem;
+    products?: ProductItem[];
     warranty?: WarrantyRecord;
+    warranties?: WarrantyRecord[];
     documents?: UploadedDocument[];
   }
 ): {
   analysis: ClaimCopilotAnalysis;
   claimDraft: NonNullable<ClaimRecord["claimDraft"]>;
   linkedDocs: UploadedDocument[];
+  product: ProductItem;
+  warranty?: WarrantyRecord;
+  hasResolvedProduct: boolean;
 } {
-  const product: ProductItem = context.product || {
-    id: claim.productId,
-    userId: claim.userId,
-    name: claim.title || "Registered Product",
-    brand: "",
-    model: "",
-    serialNumber: "",
-    category: "Electronics",
-    purchaseDate: "",
-    retailer: "",
-    purchasePrice: 0,
-    currency: "INR",
-    invoiceNumber: "",
-    createdAt: claim.createdAt,
-    updatedAt: claim.updatedAt,
-    status: "pending_verification",
-    documentIds: [],
-  };
+  const liveProduct =
+    context.product || (context.products || []).find((p) => p.id === claim.productId);
+  const { product, hasResolvedProduct } = resolveProductForSavedClaim(claim, liveProduct);
+  const warranty = resolveWarrantyForSavedClaim(
+    claim,
+    product,
+    context.warranty,
+    context.warranties || []
+  );
 
   const linkedDocs = getLinkedDocumentsForProduct(
     context.documents || [],
     product,
-    context.warranty
+    warranty
   );
 
   const sanitized = sanitizeClaimAnalysis(buildEmptyAnalysisShell(claim), {
     product,
-    warranty: context.warranty,
+    warranty,
     reportedProblem: claim.reportedProblem,
     problemDate: claim.problemDate,
     symptoms: Array.isArray(claim.symptoms) ? claim.symptoms : [],
@@ -1061,7 +1155,7 @@ export function normalizeSavedClaimRecord(
     supportingDocumentRecords: linkedDocs.map((d) => ({
       id: d.id,
       fileName: d.fileName,
-      documentType: resolveEffectiveDocumentType(d, context.warranty),
+      documentType: resolveEffectiveDocumentType(d, warranty),
       extractionResult: d.extractionResult,
     })),
   });
@@ -1070,5 +1164,8 @@ export function normalizeSavedClaimRecord(
     analysis: sanitized,
     claimDraft: sanitized.claim_draft,
     linkedDocs,
+    product,
+    warranty,
+    hasResolvedProduct,
   };
 }
