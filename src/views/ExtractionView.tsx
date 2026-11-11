@@ -25,9 +25,6 @@ import {
 import { extractDocumentApi, formatExtractionError } from "../services/apiClient.ts";
 import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import {
-  saveProduct,
-  saveWarranty,
-  saveDocument,
   saveProductAsync,
   saveWarrantyAsync,
   saveDocumentAsync,
@@ -46,6 +43,15 @@ import {
   buildExtractionEvidenceSummary,
   evaluateFieldEvidence,
 } from "../utils/evidenceStatus.ts";
+import {
+  EMPTY_WARRANTY_DRAFT,
+  type ExtractedWarrantyDraft,
+  hasExtractedWarrantyInfo,
+  hasEditableWarrantyDetails,
+  mapExtractedWarrantyToDraft,
+  buildWarrantyRecordFromExtraction,
+  deriveWarrantyExpiryDate,
+} from "../utils/warrantyExtraction.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
 import type {
   DocumentExtractionResult,
@@ -92,26 +98,38 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     invoice_number: "",
   });
 
-  const [editableWarranty, setEditableWarranty] = useState({
-    provider: "",
-    type: "manufacturer" as "manufacturer" | "extended" | "retailer" | "commercial",
-    duration_months: 0,
-    start_date: "",
-    end_date: "",
-    parts_coverage: "",
-    labour_coverage: "",
-    exclusions: [] as string[],
-    conditions: [] as string[],
-    claim_procedure: "",
+  const [editableWarranty, setEditableWarranty] = useState<ExtractedWarrantyDraft>({
+    ...EMPTY_WARRANTY_DRAFT,
+    exclusions: [],
+    conditions: [],
+    required_documents: [],
   });
+
+  // Tracks stable IDs and step progress so retrying after a partial save never duplicates records.
+  const saveProgressRef = useRef<{
+    productId: string;
+    warrantyId: string;
+    docId: string;
+    storagePath: string;
+    productSaved: boolean;
+    warrantySaved: boolean;
+    docSaved: boolean;
+  } | null>(null);
+  const [partialWarrantyError, setPartialWarrantyError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+
+  const resetPendingSaveProgress = () => {
+    saveProgressRef.current = null;
+    setPartialWarrantyError(null);
+  };
 
   const handleFileSelection = (selectedFile: File) => {
     setError(null);
     setExtraction(null);
     setSavedSuccess(false);
+    resetPendingSaveProgress();
     // A new document starts with a clean extraction form. Never carry warranty
     // details from the previously scanned product into this document.
     setEditableProduct({
@@ -119,8 +137,10 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       price: 0, currency: "INR", purchase_date: "", retailer: "", invoice_number: "",
     });
     setEditableWarranty({
-      provider: "", type: "manufacturer", duration_months: 0, start_date: "", end_date: "",
-      parts_coverage: "", labour_coverage: "", exclusions: [], conditions: [], claim_procedure: "",
+      ...EMPTY_WARRANTY_DRAFT,
+      exclusions: [],
+      conditions: [],
+      required_documents: [],
     });
 
     const validation = validateDocumentUploadFile(selectedFile);
@@ -174,6 +194,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setIsProcessing(true);
     setError(null);
     setSavedSuccess(false);
+    resetPendingSaveProgress();
 
     try {
       setProcessingStep("Reading document and analyzing visual layout...");
@@ -206,38 +227,9 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         invoice_number: result.purchase.invoice_number || "",
       });
 
-      // A purchase invoice is not a warranty policy. Do not turn purchase date
-      // into warranty start date or add a default 12-month coverage period.
-      const isPolicyDocument = ["warranty_card", "warranty_booklet", "extended_contract"].includes(result.document_type);
-      let computedEndDate = isPolicyDocument ? (result.warranty.end_date || "") : "";
-      if (
-        isPolicyDocument && !computedEndDate && result.warranty.start_date &&
-        Number(result.warranty.duration_months) > 0
-      ) {
-        try {
-          const d = new Date(result.warranty.start_date);
-          d.setMonth(d.getMonth() + Number(result.warranty.duration_months));
-          computedEndDate = d.toISOString().split("T")[0];
-        } catch {
-          computedEndDate = "";
-        }
-      }
-
-      setEditableWarranty(isPolicyDocument ? {
-        provider: result.warranty.provider || "",
-        type: (result.warranty.type as "manufacturer" | "extended" | "retailer" | "commercial") || "manufacturer",
-        duration_months: Number(result.warranty.duration_months) || 0,
-        start_date: result.warranty.start_date || "",
-        end_date: computedEndDate,
-        parts_coverage: result.warranty.parts_coverage || "",
-        labour_coverage: result.warranty.labour_coverage || "",
-        exclusions: result.warranty.exclusions || [],
-        conditions: result.warranty.conditions || [],
-        claim_procedure: result.warranty.claim_procedure || "",
-      } : {
-        provider: "", type: "manufacturer", duration_months: 0, start_date: "", end_date: "",
-        parts_coverage: "", labour_coverage: "", exclusions: [], conditions: [], claim_procedure: "",
-      });
+      // Map explicitly extracted warranty info across both warranty documents and
+      // invoices that visibly print warranty details (blank when absent).
+      setEditableWarranty(mapExtractedWarrantyToDraft(result));
     } catch (err: unknown) {
       console.error("Extraction error:", err);
       setError(formatExtractionError(err));
@@ -246,8 +238,6 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       setProcessingStep("");
     }
   };
-
-
 
   const handleSaveVerifiedProduct = async () => {
     if (isSaving) return;
@@ -258,35 +248,40 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
     setIsSaving(true);
     setError(null);
+    setPartialWarrantyError(null);
+
+    if (!saveProgressRef.current) {
+      const ts = Date.now();
+      saveProgressRef.current = {
+        productId: `prod_${ts}`,
+        warrantyId: `warr_${ts}`,
+        docId: `doc_${ts}`,
+        storagePath: "",
+        productSaved: false,
+        warrantySaved: false,
+        docSaved: false,
+      };
+    }
+
+    const progress = saveProgressRef.current;
 
     try {
       if (file && !isDemoModeActive() && (!user.id || user.id === "usr_guest")) {
         throw new Error("Sign in with Google before saving an uploaded document to your private account.");
       }
-      const productId = `prod_${Date.now()}`;
-      const warrantyId = `warr_${Date.now()}`;
-      const docId = `doc_${Date.now()}`;
-      const effectiveUserId = user.id || "usr_guest";
-      const hasWarrantyDetails = Boolean(
-        editableWarranty.provider.trim() ||
-        editableWarranty.duration_months > 0 ||
-        editableWarranty.start_date ||
-        editableWarranty.end_date ||
-        editableWarranty.parts_coverage.trim() ||
-        editableWarranty.labour_coverage.trim() ||
-        editableWarranty.exclusions.length ||
-        editableWarranty.conditions.length ||
-        editableWarranty.claim_procedure.trim()
-      );
 
-      let storagePath = "";
-      if (file && effectiveUserId && !isDemoModeActive()) {
-        const uploadRes = await uploadDocumentToStorage(effectiveUserId, file, docId);
-        storagePath = uploadRes.storagePath;
+      const effectiveUserId = user.id || "usr_guest";
+      const hasWarrantyDetails = hasEditableWarrantyDetails(editableWarranty);
+
+      // 1. Upload source document once if needed
+      if (file && effectiveUserId && !isDemoModeActive() && !progress.storagePath) {
+        const uploadRes = await uploadDocumentToStorage(effectiveUserId, file, progress.docId);
+        progress.storagePath = uploadRes.storagePath;
       }
 
-      const newProduct: ProductItem = {
-        id: productId,
+      const activeDocName = fileName || "Invoice.jpg";
+      const baseProduct: ProductItem = {
+        id: progress.productId,
         userId: effectiveUserId,
         name: editableProduct.name.trim(),
         brand: editableProduct.brand.trim(),
@@ -300,60 +295,73 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         invoiceNumber: editableProduct.invoice_number,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        status: "active", // dynamically computed below
-        ...(hasWarrantyDetails ? { warrantyId } : {}),
-        documentIds: [docId],
+        status: "unknown",
+        documentIds: [progress.docId],
       };
 
-      const serviceContacts = extraction?.warranty?.service_contacts
-        ? {
-            ...(extraction.warranty.service_contacts.phone ? { phone: extraction.warranty.service_contacts.phone } : {}),
-            ...(extraction.warranty.service_contacts.email ? { email: extraction.warranty.service_contacts.email } : {}),
-            ...(extraction.warranty.service_contacts.portal_url ? { portalUrl: extraction.warranty.service_contacts.portal_url } : {}),
-            ...(extraction.warranty.service_contacts.physical_address ? { address: extraction.warranty.service_contacts.physical_address } : {}),
+      const newWarranty: WarrantyRecord | null = hasWarrantyDetails
+        ? buildWarrantyRecordFromExtraction({
+            warrantyId: progress.warrantyId,
+            productId: progress.productId,
+            userId: effectiveUserId,
+            draft: editableWarranty,
+            extraction,
+            documentId: progress.docId,
+            documentFileName: activeDocName,
+          })
+        : null;
+
+      // 2. Save product first if not yet persisted (without claiming warranty link until warranty saves)
+      if (!progress.productSaved) {
+        const initialProduct = computeProductStatus(baseProduct, []);
+        await saveProductAsync(initialProduct);
+        progress.productSaved = true;
+      }
+
+      // 3. Persist warranty record and link product.warrantyId + recomputed status
+      let finalProduct = computeProductStatus(baseProduct, newWarranty ? [newWarranty] : []);
+      if (newWarranty) {
+        try {
+          if (!progress.warrantySaved) {
+            await saveWarrantyAsync(newWarranty);
+            progress.warrantySaved = true;
           }
-        : {};
+          finalProduct = computeProductStatus(
+            { ...baseProduct, warrantyId: newWarranty.id },
+            [newWarranty]
+          );
+          await saveProductAsync(finalProduct);
+        } catch (warrErr) {
+          console.error("Warranty link error after product save:", warrErr);
+          const msg =
+            warrErr instanceof Error ? warrErr.message : "Failed to save linked warranty record.";
+          setPartialWarrantyError(
+            `The product was saved, but its warranty could not be linked (${msg}). Click Retry Linking Warranty to attach the warranty without duplicating your product.`
+          );
+          setIsSaving(false);
+          return;
+        }
+      }
 
-      const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
-        id: warrantyId,
-        productId: productId,
-        userId: effectiveUserId,
-        provider: editableWarranty.provider.trim(),
-        warrantyType: editableWarranty.type,
-        durationMonths: Number(editableWarranty.duration_months) || 0,
-        startDate: editableWarranty.start_date || "",
-        endDate: editableWarranty.end_date || "",
-        partsCoverage: editableWarranty.parts_coverage,
-        labourCoverage: editableWarranty.labour_coverage,
-        exclusions: editableWarranty.exclusions,
-        conditions: editableWarranty.conditions,
-        claimProcedure: editableWarranty.claim_procedure,
-        requiredDocuments: extraction?.warranty.required_documents || [],
-        serviceContacts,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      } : null;
-
-      const finalProduct = computeProductStatus(newProduct, newWarranty ? [newWarranty] : []);
-
-      const newDocument: UploadedDocument = {
-        id: docId,
-        userId: effectiveUserId,
-        productId: productId,
-        fileName: fileName || "Invoice.jpg",
-        fileSize: file?.size || 250000,
-        mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
-        fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
-        documentType: extraction?.document_type || "invoice",
-        uploadedAt: new Date().toISOString(),
-        verifiedByUser: true,
-        ...(storagePath ? { storagePath } : {}),
-        ...(extraction ? { extractionResult: extraction } : {}),
-      };
-
-      await saveProductAsync(finalProduct);
-      if (newWarranty) await saveWarrantyAsync(newWarranty);
-      await saveDocumentAsync(newDocument);
+      // 4. Persist uploaded document metadata (links back to product & avoids re-saving on retry)
+      if (!progress.docSaved) {
+        const newDocument: UploadedDocument = {
+          id: progress.docId,
+          userId: effectiveUserId,
+          productId: progress.productId,
+          fileName: activeDocName,
+          fileSize: file?.size || 250000,
+          mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
+          fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
+          documentType: extraction?.document_type || "invoice",
+          uploadedAt: new Date().toISOString(),
+          verifiedByUser: true,
+          ...(progress.storagePath ? { storagePath: progress.storagePath } : {}),
+          ...(extraction ? { extractionResult: extraction } : {}),
+        };
+        await saveDocumentAsync(newDocument);
+        progress.docSaved = true;
+      }
 
       setIsSaving(false);
       setSavedSuccess(true);
@@ -513,6 +521,27 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         </div>
       )}
 
+      {/* Partial Save / Warranty Link Retry Banner */}
+      {partialWarrantyError && (
+        <div role="alert" className="p-4 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-950">Product Saved — Warranty Linking Failed</div>
+              <p className="leading-relaxed text-amber-900">{partialWarrantyError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveVerifiedProduct}
+            disabled={isSaving}
+            className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold shrink-0 cursor-pointer"
+          >
+            {isSaving ? "Retrying Link..." : "Retry Linking Warranty"}
+          </button>
+        </div>
+      )}
+
       {/* Saved Success Banner */}
       {savedSuccess && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6 text-emerald-900 shadow-sm space-y-4">
@@ -520,10 +549,14 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
             <div>
               <h3 className="text-base font-bold text-emerald-950">
-                Product record saved successfully.
+                {saveProgressRef.current?.warrantySaved
+                  ? "Product and linked warranty record saved successfully."
+                  : "Product record saved successfully."}
               </h3>
               <p className="text-xs text-emerald-700 mt-0.5">
-                Your product details and uploaded document metadata have been saved. Warranty coverage is recorded only when supported by an uploaded warranty document or details you explicitly entered.
+                {saveProgressRef.current?.warrantySaved
+                  ? "Your product, linked warranty terms, and uploaded document metadata have been persisted."
+                  : "Your product details and uploaded document metadata have been saved. No warranty information was present in this document."}
               </p>
             </div>
           </div>
@@ -546,6 +579,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 setFilePreview(null);
                 setFile(null);
                 setSavedSuccess(false);
+                resetPendingSaveProgress();
               }}
               className="px-4 py-2 text-slate-600 hover:text-slate-900 text-xs font-medium cursor-pointer"
             >
@@ -574,7 +608,10 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setExtraction(null)}
+                onClick={() => {
+                  setExtraction(null);
+                  resetPendingSaveProgress();
+                }}
                 className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 font-medium cursor-pointer flex items-center gap-1"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -586,15 +623,27 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs rounded-lg shadow-sm flex items-center gap-2 cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                <span>{isSaving ? "Persisting to Cloud..." : "Confirm & Save to Registry"}</span>
+                <span>
+                  {isSaving
+                    ? "Persisting to Cloud..."
+                    : partialWarrantyError
+                    ? "Retry Linking Warranty"
+                    : "Confirm & Save to Registry"}
+                </span>
               </button>
             </div>
           </div>
 
           {(extraction.document_type === "invoice" || extraction.document_type === "receipt") && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-              <strong>Purchase document detected.</strong> This document can establish purchase details. Warranty duration, coverage and exclusions are left blank unless they are explicitly printed and supported by the document. Upload the actual warranty card or booklet to extract policy terms.
-            </div>
+            hasExtractedWarrantyInfo(extraction.warranty) ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950">
+                <strong>Warranty details found in invoice.</strong> Explicitly printed warranty fields were extracted below and will be linked automatically when saved. Any unprinted coverage clauses or exclusions remain blank unless you add them.
+              </div>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                <strong>No warranty information found in this invoice.</strong> Only purchase and product details will be saved unless you manually add warranty terms below or upload a warranty card later.
+              </div>
+            )
           )}
 
           {/* Verification Warnings & Low Confidence Notice */}
@@ -777,32 +826,93 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
               {/* Card 3: Warranty Terms & Clauses */}
               <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div className="pb-2 border-b border-slate-100">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <h3 className="text-sm font-bold text-slate-900">Warranty Clauses & Protection Envelope</h3>
+                  {!hasEditableWarrantyDetails(editableWarranty) && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                      NO WARRANTY INFO EXTRACTED
+                    </span>
+                  )}
                 </div>
 
-                <div className="grid sm:grid-cols-3 gap-4 text-xs">
+                {!hasEditableWarrantyDetails(editableWarranty) && (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                    No warranty information found in this invoice. Leave blank to save only the product, or enter verified warranty details below before saving.
+                  </div>
+                )}
+
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">Warranty Provider</label>
                     <input
                       type="text"
                       value={editableWarranty.provider}
                       onChange={(e) => setEditableWarranty({ ...editableWarranty, provider: e.target.value })}
+                      placeholder="Leave blank if not printed"
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Type</label>
+                    <select
+                      value={editableWarranty.type}
+                      onChange={(e) =>
+                        setEditableWarranty({
+                          ...editableWarranty,
+                          type: e.target.value as ExtractedWarrantyDraft["type"],
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-blue-600 text-slate-900"
+                    >
+                      <option value="manufacturer">Manufacturer</option>
+                      <option value="extended">Extended Warranty</option>
+                      <option value="retailer">Retailer</option>
+                      <option value="commercial">Commercial</option>
+                    </select>
                   </div>
 
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">Duration (Months)</label>
                     <input
                       type="number"
-                      value={editableWarranty.duration_months}
-                      onChange={(e) =>
+                      min={0}
+                      value={editableWarranty.duration_months || ""}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const nextDuration =
+                          e.target.value === "" ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0);
+                        const derivedEnd =
+                          !editableWarranty.end_date && editableWarranty.start_date && nextDuration > 0
+                            ? deriveWarrantyExpiryDate(editableWarranty.start_date, nextDuration)
+                            : editableWarranty.end_date;
                         setEditableWarranty({
                           ...editableWarranty,
-                          duration_months: e.target.value === "" ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0),
-                        })
-                      }
+                          duration_months: nextDuration,
+                          end_date: derivedEnd,
+                        });
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Start Date</label>
+                    <input
+                      type="date"
+                      value={editableWarranty.start_date}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        const derivedEnd =
+                          !editableWarranty.end_date && nextStart && editableWarranty.duration_months > 0
+                            ? deriveWarrantyExpiryDate(nextStart, editableWarranty.duration_months)
+                            : editableWarranty.end_date;
+                        setEditableWarranty({
+                          ...editableWarranty,
+                          start_date: nextStart,
+                          end_date: derivedEnd,
+                        });
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 font-mono text-slate-900"
                     />
                   </div>
@@ -819,14 +929,28 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 </div>
 
                 <div className="space-y-3 pt-2 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Parts & Labor Coverage</label>
-                    <input
-                      type="text"
-                      value={editableWarranty.parts_coverage}
-                      onChange={(e) => setEditableWarranty({ ...editableWarranty, parts_coverage: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
-                    />
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Parts Coverage</label>
+                      <input
+                        type="text"
+                        value={editableWarranty.parts_coverage}
+                        onChange={(e) => setEditableWarranty({ ...editableWarranty, parts_coverage: e.target.value })}
+                        placeholder="Leave blank if not printed"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Labour Coverage</label>
+                      <input
+                        type="text"
+                        value={editableWarranty.labour_coverage}
+                        onChange={(e) => setEditableWarranty({ ...editableWarranty, labour_coverage: e.target.value })}
+                        placeholder="Leave blank if not printed"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-blue-600 text-slate-900"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -840,20 +964,76 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                      {editableWarranty.exclusions.length === 0 ? (
-                        <p className="text-slate-500 italic">
-                          No exclusions identified in the uploaded document.
-                        </p>
-                      ) : (
-                        editableWarranty.exclusions.map((ex, idx) => (
-                          <div key={idx} className="flex items-center gap-2 text-slate-700">
-                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                            <span>{ex}</span>
-                          </div>
-                        ))
-                      )}
+                    <textarea
+                      rows={2}
+                      value={editableWarranty.exclusions.join("\n")}
+                      onChange={(e) =>
+                        setEditableWarranty({
+                          ...editableWarranty,
+                          exclusions: e.target.value
+                            .split(/\n/)
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="No exclusions identified in the uploaded document."
+                      className="w-full p-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:outline-blue-600 text-slate-800 placeholder:italic placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Conditions ({editableWarranty.conditions.length})
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editableWarranty.conditions.join("\n")}
+                        onChange={(e) =>
+                          setEditableWarranty({
+                            ...editableWarranty,
+                            conditions: e.target.value
+                              .split(/\n/)
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="One printed condition per line (if stated)"
+                        className="w-full p-2.5 rounded-lg border border-slate-200 focus:outline-blue-600 text-slate-800"
+                      />
                     </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Claim Procedure</label>
+                      <textarea
+                        rows={2}
+                        value={editableWarranty.claim_procedure}
+                        onChange={(e) => setEditableWarranty({ ...editableWarranty, claim_procedure: e.target.value })}
+                        placeholder="Printed claim instructions (if stated)"
+                        className="w-full p-2.5 rounded-lg border border-slate-200 focus:outline-blue-600 text-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Required Documents ({editableWarranty.required_documents.length})
+                    </label>
+                    <input
+                      type="text"
+                      value={editableWarranty.required_documents.join(", ")}
+                      onChange={(e) =>
+                        setEditableWarranty({
+                          ...editableWarranty,
+                          required_documents: e.target.value
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="e.g. Original tax invoice, Warranty card (comma separated)"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 focus:outline-blue-600 text-slate-800"
+                    />
                   </div>
                 </div>
               </div>
@@ -929,7 +1109,13 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                   className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2"
                 >
                   <Save className="w-4 h-4" />
-                  <span>{isSaving ? "Persisting to Cloud Vault..." : "Confirm & Save Product"}</span>
+                  <span>
+                    {isSaving
+                      ? "Persisting to Cloud Vault..."
+                      : partialWarrantyError
+                      ? "Retry Linking Warranty"
+                      : "Confirm & Save Product"}
+                  </span>
                 </button>
               </div>
             </div>

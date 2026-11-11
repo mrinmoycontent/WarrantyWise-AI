@@ -7,6 +7,7 @@ import type {
   DocumentExtractionResult,
   FinalAssessment,
 } from "../types/warranty.ts";
+import { hasExtractedWarrantyInfo } from "./warrantyExtraction.ts";
 
 export type ExtractionEvidenceLevel =
   | "HIGH EVIDENCE"
@@ -231,7 +232,7 @@ export function buildExtractionEvidenceSummary(
     evaluateFieldEvidence("invoice_number", "Invoice Number", extraction.purchase?.invoice_number, extraction),
   ];
 
-  if (isPolicyDocument || hasNonEmptyValue(extraction.warranty?.provider) || Number(extraction.warranty?.duration_months) > 0) {
+  if (isPolicyDocument || hasExtractedWarrantyInfo(extraction.warranty)) {
     entries.push(
       evaluateFieldEvidence("warranty_provider", "Warranty Provider", extraction.warranty?.provider, extraction),
       evaluateFieldEvidence("warranty_duration", "Warranty Duration", extraction.warranty?.duration_months, extraction),

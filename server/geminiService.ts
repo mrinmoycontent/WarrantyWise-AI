@@ -460,13 +460,14 @@ const documentExtractionSchema = {
       items: {
         type: Type.OBJECT,
         properties: {
-          field: { type: Type.STRING, description: "Target field name" },
+          field: { type: Type.STRING, description: "Target field name (e.g. product_name, price, currency, warranty_provider, warranty_duration, warranty_start_date, warranty_end_date, parts_coverage, labour_coverage, exclusions, conditions)" },
           page_number: { type: Type.INTEGER, description: "Page number (1-indexed)" },
           source_quote: { type: Type.STRING, description: "Verbatim text snippet from the document" },
         },
         required: ["field", "page_number", "source_quote"],
       },
-      description: "Citations of exact snippets supporting extracted values, including currency symbol/code with price.",
+      description:
+        "Citations of exact snippets supporting every extracted value, including currency symbol/code with price and each printed warranty field (provider, duration, start date, expiry date, coverage, exclusions, conditions).",
     },
     missing_information: {
       type: Type.ARRAY,
@@ -540,10 +541,10 @@ export async function extractDocumentWithGemini(
 
 DOCUMENT SOURCE RULES:
 1. First classify the document strictly as one of: invoice, receipt, warranty_card, warranty_booklet, extended_contract, service_record, or unknown.
-2. An invoice/receipt is primarily proof of purchase. Extract product, seller, invoice number, purchase date, price and currency. Do NOT populate warranty exclusions, parts coverage, labour coverage, claim procedure, service contacts or generic conditions unless those exact terms are visibly printed on this invoice/receipt.
+2. An invoice/receipt is primarily proof of purchase. Extract product, seller, invoice number, purchase date, price and currency. If warranty details (such as warranty provider, duration in months, start/expiry dates, coverage, exclusions, conditions, claim procedure, or required documents) ARE explicitly printed on this invoice/receipt, extract ONLY those printed values and cite their exact verbatim quotes in evidence. Do NOT populate or invent warranty fields that are not visibly printed on the invoice/receipt.
 3. A warranty card/booklet/extended contract may contain warranty terms. Extract only clauses explicitly visible in that uploaded document.
 4. Never infer a 12-month warranty, a warranty provider, coverage percentages, free labour, free replacement, exclusions, claim procedure, required documents or contact details.
-5. For every non-empty warranty term, provide a verbatim evidence quote that contains the actual term. Do not invent page numbers.
+5. For EVERY populated warranty field (provider, duration_months, start_date, end_date, parts_coverage, labour_coverage, exclusions, conditions, claim_procedure, required_documents, service_contacts), ALWAYS include a matching verbatim evidence entry citing the exact text snippet printed in the document (use clear field names like warranty_provider, warranty_duration, warranty_start_date, warranty_end_date, parts_coverage, labour_coverage, exclusions, conditions). If parts and labour coverage are stated together in one printed sentence, cite that exact sentence verbatim. Do not invent page numbers.
 6. Missing values must be JSON null (never placeholder strings like "NOT_SPECIFIED", "N/A", or "null"), 0/null for numeric duration, or empty arrays as appropriate. Do not fill gaps with plausible values.
 7. Preserve ambiguous dates verbatim and flag them for user verification.
 8. Detect currency from printed evidence. ₹, Rs. or INR means INR. C$, CAD means CAD; A$, AUD means AUD; S$, SGD means SGD; € means EUR; £ means GBP; AED/Dhs means AED; US$ or explicit USD means USD. A bare $ is ambiguous unless context clearly identifies the currency. Never default to USD. Include the verbatim price+currency text (e.g. "Rs. 79,900.00" or "₹1,49,990") in evidence.
@@ -1031,16 +1032,89 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
   const normalizeWs = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
   const evidenceText = evidence.map((item) => item.source_quote).join(" ");
   const normalizedEvidence = (fieldNames: string[]) =>
-    evidence.filter((item) => fieldNames.includes(String(item.field || "").toLowerCase()));
-  const supportedText = (value: unknown, fieldNames: string[]) => {
+    evidence.filter((item) => {
+      const f = String(item.field || "").toLowerCase();
+      return fieldNames.some((alias) => f === alias || f.includes(alias));
+    });
+
+  const generalWarrantyQuotes = evidence
+    .filter((item) => {
+      const f = String(item.field || "").toLowerCase();
+      const q = String(item.source_quote || "");
+      return /warr|policy|cover|exclus|condit|claim|service|support|period|duration|valid|expir/.test(f) ||
+        /\b(warrant|guarantee|coverage|valid|expir|exclusion|claim procedure)\b/i.test(q);
+    })
+    .map((item) => normalizeWs(item.source_quote || ""));
+
+  const getQuotesFor = (fieldNames: string[]) => {
+    const specific = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
+    return Array.from(new Set([...specific, ...generalWarrantyQuotes]));
+  };
+
+  const supportedText = (value: unknown, fieldNames: string[], allowTokenSubsetFromSpecificQuote = false) => {
     const cleaned = cleanNullableString(value);
     if (!cleaned) return null;
-    const quotes = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
-    return quotes.some((quote) => quote.includes(normalizeWs(cleaned))) ? cleaned : null;
+    const normCleaned = normalizeWs(cleaned);
+    const quotes = getQuotesFor(fieldNames);
+    if (quotes.some((quote) => quote.includes(normCleaned))) {
+      return cleaned;
+    }
+    if (allowTokenSubsetFromSpecificQuote) {
+      const specificQuotes = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
+      const tokens = normCleaned
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((t) => t.length >= 3);
+      if (
+        tokens.length >= 2 &&
+        specificQuotes.some((quote) => tokens.every((token) => quote.includes(token)))
+      ) {
+        return cleaned;
+      }
+    }
+    return null;
   };
+
+  const dateMatchesQuote = (cleaned: string, quotes: string[]): boolean => {
+    const norm = normalizeWs(cleaned);
+    if (quotes.some((q) => q.includes(norm))) return true;
+    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleaned);
+    if (!isoMatch) return false;
+    const [, yyyy, mm, dd] = isoMatch;
+    const monthNames = [
+      "jan", "feb", "mar", "apr", "may", "jun",
+      "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    const mShort = monthNames[Number(mm) - 1] || "";
+    const dInt = String(Number(dd));
+    const mInt = String(Number(mm));
+    return quotes.some((q) => {
+      if (!q.includes(yyyy)) return false;
+      const hasNumericCombo =
+        q.includes(`${yyyy}/${mm}/${dd}`) ||
+        q.includes(`${yyyy}.${mm}.${dd}`) ||
+        q.includes(`${dd}/${mm}/${yyyy}`) ||
+        q.includes(`${dd}-${mm}-${yyyy}`) ||
+        q.includes(`${dd}.${mm}.${yyyy}`) ||
+        q.includes(`${dInt}/${mInt}/${yyyy}`) ||
+        q.includes(`${mInt}/${dInt}/${yyyy}`) ||
+        q.includes(`${mm}/${dd}/${yyyy}`);
+      const hasTextMonth = Boolean(mShort && q.includes(mShort) && (q.includes(dd) || q.includes(dInt)));
+      return hasNumericCombo || hasTextMonth;
+    });
+  };
+
+  const supportedWarrantyDate = (value: unknown, fieldNames: string[]) => {
+    const cleaned = cleanNullableString(value);
+    if (!cleaned) return null;
+    const quotes = getQuotesFor(fieldNames);
+    if (quotes.length === 0) return null;
+    return dateMatchesQuote(cleaned, quotes) ? cleaned : null;
+  };
+
   const supportedList = (values: unknown, fieldNames: string[]) => {
     if (!Array.isArray(values)) return [];
-    const quotes = normalizedEvidence(fieldNames).map((item) => normalizeWs(item.source_quote || ""));
+    const quotes = getQuotesFor(fieldNames);
     return values.filter((value) => {
       const cleaned = cleanNullableString(value);
       return Boolean(cleaned && quotes.some((quote) => quote.includes(normalizeWs(cleaned))));
@@ -1068,8 +1142,6 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
     else normalizedRawType = "unknown";
   }
   const documentType = normalizedRawType as DocumentExtractionResult["document_type"];
-  const isPurchaseDocument = documentType === "invoice" || documentType === "receipt";
-  const isPolicyDocument = documentType === "warranty_card" || documentType === "warranty_booklet" || documentType === "extended_contract";
 
   // Currency must be grounded in a printed symbol/code in a document evidence quote.
   let currency: string | null = null;
@@ -1090,16 +1162,105 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
     }
   }
 
-  const warrantyProvider = isPurchaseDocument ? null : supportedText(data.warranty?.provider, ["provider", "warranty_provider", "manufacturer"]);
-  const durationEvidence = normalizedEvidence(["warranty_duration", "duration_months", "warranty_period"]);
-  const durationQuote = isPolicyDocument && durationEvidence.some((item) => /\b(month|months|year|years)\b/i.test(item.source_quote || ""));
-  const duration = durationQuote && Number(data.warranty?.duration_months) > 0 ? Number(data.warranty.duration_months) : 0;
-  const warrantyStart = isPolicyDocument ? supportedText(data.warranty?.start_date, ["warranty_start_date", "start_date", "warranty_period"]) : null;
-  const warrantyEnd = isPolicyDocument ? supportedText(data.warranty?.end_date, ["warranty_end_date", "end_date", "expiry_date", "warranty_period"]) : null;
+  // Validate explicitly printed warranty details across all document types (including
+  // invoices that visibly state warranty provider, duration, dates, coverage, or exclusions).
+  const durationQuotes = getQuotesFor(["warranty_duration", "duration_months", "warranty_period", "warranty"]);
+  const hasExplicitDurationQuote = durationQuotes.some((quote) =>
+    /\b(\d+|one|two|three|four|five|six|twelve|twenty[\s-]?four|thirty[\s-]?six)\s*(?:-|\s)?(month|months|mo|mos|year|years|yr|yrs)\b|\b(month|months|year|years)\b/i.test(
+      quote
+    )
+  );
+  const warrantyStart = supportedWarrantyDate(data.warranty?.start_date, [
+    "warranty_start_date",
+    "start_date",
+    "warranty.start_date",
+    "warranty_period",
+    "warranty_start",
+    "commencement",
+  ]);
+  const warrantyEnd = supportedWarrantyDate(data.warranty?.end_date, [
+    "warranty_end_date",
+    "end_date",
+    "warranty.end_date",
+    "expiry_date",
+    "warranty_expiry",
+    "warranty_period",
+    "valid_until",
+  ]);
+  const duration =
+    Number(data.warranty?.duration_months) > 0 &&
+    (hasExplicitDurationQuote || Boolean(warrantyStart && warrantyEnd))
+      ? Number(data.warranty?.duration_months)
+      : 0;
+
+  const hasExplicitWarrantySignal =
+    duration > 0 ||
+    Boolean(warrantyStart) ||
+    Boolean(warrantyEnd) ||
+    generalWarrantyQuotes.length > 0;
+
+  const warrantyProvider = hasExplicitWarrantySignal
+    ? supportedText(data.warranty?.provider, [
+        "provider",
+        "warranty_provider",
+        "manufacturer",
+        "warranty",
+        "brand",
+      ])
+    : null;
+
+  const partsCoverage = hasExplicitWarrantySignal
+    ? supportedText(data.warranty?.parts_coverage, ["parts_coverage", "coverage"], true)
+    : null;
+  const labourCoverage = hasExplicitWarrantySignal
+    ? supportedText(data.warranty?.labour_coverage, ["labour_coverage", "labor_coverage", "service_coverage", "coverage"], true)
+    : null;
+  const specialCoverage = hasExplicitWarrantySignal
+    ? supportedText(data.warranty?.special_coverage, ["special_coverage", "coverage"])
+    : null;
+  const exclusions = hasExplicitWarrantySignal
+    ? supportedList(data.warranty?.exclusions, ["exclusions", "exclusion"])
+    : [];
+  const conditions = hasExplicitWarrantySignal
+    ? supportedList(data.warranty?.conditions, ["conditions", "warranty_conditions"])
+    : [];
+  const claimProcedure = hasExplicitWarrantySignal
+    ? supportedText(data.warranty?.claim_procedure, ["claim_procedure", "procedure"])
+    : null;
+  const requiredDocuments = hasExplicitWarrantySignal
+    ? supportedList(data.warranty?.required_documents, ["required_documents", "documents_required"])
+    : [];
+  const serviceContacts = hasExplicitWarrantySignal
+    ? {
+        phone: supportedText(data.warranty?.service_contacts?.phone, ["service_phone", "phone", "contact"]),
+        email: supportedText(data.warranty?.service_contacts?.email, ["service_email", "email", "contact"]),
+        portal_url: supportedText(data.warranty?.service_contacts?.portal_url, ["service_portal", "portal_url", "contact"]),
+        physical_address: supportedText(data.warranty?.service_contacts?.physical_address, ["service_address", "physical_address", "contact"]),
+      }
+    : {};
+
+  const hasAnyWarrantyOutput = Boolean(
+    warrantyProvider ||
+      duration > 0 ||
+      warrantyStart ||
+      warrantyEnd ||
+      partsCoverage ||
+      labourCoverage ||
+      specialCoverage ||
+      exclusions.length > 0 ||
+      conditions.length > 0 ||
+      claimProcedure ||
+      requiredDocuments.length > 0
+  );
+
   const allowedWarrantyTypes = ["manufacturer", "extended", "retailer", "commercial", "none"];
   const rawWarrType = cleanNullableString(data.warranty?.type)?.toLowerCase() || "";
-  const warrantyType = isPolicyDocument && allowedWarrantyTypes.includes(rawWarrType)
-    ? (rawWarrType as DocumentExtractionResult["warranty"]["type"]) : null;
+  const warrantyType =
+    hasAnyWarrantyOutput && allowedWarrantyTypes.includes(rawWarrType)
+      ? (rawWarrType as DocumentExtractionResult["warranty"]["type"])
+      : hasAnyWarrantyOutput && rawWarrType !== "none" && (duration > 0 || Boolean(warrantyStart) || Boolean(warrantyEnd))
+      ? "manufacturer"
+      : null;
 
   const allowedStatuses = ["success", "partial", "failed", "needs_verification"];
   const rawStatus = String(data.extraction_status || "needs_verification").toLowerCase();
@@ -1134,19 +1295,14 @@ function sanitizeExtractionResult(data: DocumentExtractionResult): DocumentExtra
       duration_months: duration,
       start_date: warrantyStart,
       end_date: warrantyEnd,
-      parts_coverage: isPolicyDocument ? supportedText(data.warranty?.parts_coverage, ["parts_coverage", "coverage"]) : null,
-      labour_coverage: isPolicyDocument ? supportedText(data.warranty?.labour_coverage, ["labour_coverage", "service_coverage", "coverage"]) : null,
-      special_coverage: isPolicyDocument ? supportedText(data.warranty?.special_coverage, ["special_coverage", "coverage"]) : null,
-      exclusions: isPolicyDocument ? supportedList(data.warranty?.exclusions, ["exclusions", "exclusion"]) : [],
-      conditions: isPolicyDocument ? supportedList(data.warranty?.conditions, ["conditions", "warranty_conditions"]) : [],
-      claim_procedure: isPolicyDocument ? supportedText(data.warranty?.claim_procedure, ["claim_procedure", "procedure"]) : null,
-      required_documents: isPolicyDocument ? supportedList(data.warranty?.required_documents, ["required_documents", "documents_required"]) : [],
-      service_contacts: isPolicyDocument ? {
-        phone: supportedText(data.warranty?.service_contacts?.phone, ["service_phone", "phone", "contact"]),
-        email: supportedText(data.warranty?.service_contacts?.email, ["service_email", "email", "contact"]),
-        portal_url: supportedText(data.warranty?.service_contacts?.portal_url, ["service_portal", "portal_url", "contact"]),
-        physical_address: supportedText(data.warranty?.service_contacts?.physical_address, ["service_address", "physical_address", "contact"]),
-      } : {},
+      parts_coverage: partsCoverage,
+      labour_coverage: labourCoverage,
+      special_coverage: specialCoverage,
+      exclusions,
+      conditions,
+      claim_procedure: claimProcedure,
+      required_documents: requiredDocuments,
+      service_contacts: serviceContacts,
     },
     field_confidence: data.field_confidence || {},
     evidence,

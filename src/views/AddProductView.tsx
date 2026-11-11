@@ -29,12 +29,9 @@ import {
   Check,
 } from "lucide-react";
 import {
-  saveProduct,
-  saveWarranty,
-  saveDocument,
   saveProductAsync,
-  saveWarrantyAsync,
   saveDocumentAsync,
+  saveProductWithWarrantyAsync,
   computeProductStatus,
   isDuplicateProduct,
   isDemoModeActive,
@@ -49,6 +46,11 @@ import {
   shouldUseNativeMobileCapture,
 } from "../components/CameraCaptureModal.tsx";
 import { buildExtractionEvidenceSummary } from "../utils/evidenceStatus.ts";
+import {
+  hasExtractedWarrantyInfo,
+  hasEditableWarrantyDetails,
+  mapExtractedWarrantyToDraft,
+} from "../utils/warrantyExtraction.ts";
 import {
   formatCurrencyAmount,
   detectCurrencyFromText,
@@ -125,6 +127,8 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
   const [labourCoverage, setLabourCoverage] = useState("");
   const [exclusionsText, setExclusionsText] = useState("");
   const [conditionsText, setConditionsText] = useState("");
+  const [claimProcedure, setClaimProcedure] = useState("");
+  const [extractedRequiredDocs, setExtractedRequiredDocs] = useState<string[]>([]);
 
   // Extended Warranty Collapsible
   const [hasExtendedWarranty, setHasExtendedWarranty] = useState(false);
@@ -141,7 +145,19 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
 
   // Validation & Duplicate Warning
   const [formError, setFormError] = useState<string | null>(null);
+  const [partialWarrantyError, setPartialWarrantyError] = useState<string | null>(null);
+  const [partialSavedProduct, setPartialSavedProduct] = useState<ProductItem | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+
+  // Canonical IDs & progress across partial-failure retries to avoid duplicate products/warranties
+  const saveProgressRef = useRef<{
+    productId: string;
+    warrantyId: string;
+    uploadedDocs: Record<string, { docId: string; storagePath?: string }>;
+    productSaved: boolean;
+    warrantySaved: boolean;
+    savedDocIds: string[];
+  } | null>(null);
 
   // Refs for uploads
   const scannerFileInputRef = useRef<HTMLInputElement>(null);
@@ -285,6 +301,9 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         await new Promise((r) => setTimeout(r, 400));
 
         setExtractionResult(result);
+        saveProgressRef.current = null;
+        setPartialWarrantyError(null);
+        setPartialSavedProduct(null);
 
         // Replace all values with this document's extraction; never preserve stale form values.
         setName(result.product?.name || "");
@@ -298,29 +317,46 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         setPurchasePrice(typeof result.purchase?.price === "number" ? result.purchase.price : "");
         setCurrency(result.purchase?.currency || "INR");
 
-        // Purchase documents establish purchase details, not warranty terms. Policy terms
-        // are populated only from an actual warranty card/booklet/extended contract.
-        const isPolicyDocument = ["warranty_card", "warranty_booklet", "extended_contract"].includes(result.document_type);
-        if (isPolicyDocument) {
-          const extractedType = result.warranty?.type;
-          const mappedType = extractedType === "retailer" ? "seller"
-            : extractedType === "commercial" ? "protection_plan"
-            : extractedType === "extended" ? "extended" : "manufacturer";
-          setProvider(result.warranty?.provider || "");
+        // Preserve verified warranty details printed on ANY document type (including invoices),
+        // while keeping empty/pending defaults whenever no warranty details were extracted.
+        const hasInvoiceOrPolicyWarranty = hasExtractedWarrantyInfo(result.warranty);
+        if (hasInvoiceOrPolicyWarranty) {
+          const draft = mapExtractedWarrantyToDraft(result);
+          const mappedType =
+            draft.type === "retailer"
+              ? "seller"
+              : draft.type === "commercial"
+              ? "protection_plan"
+              : draft.type === "extended"
+              ? "extended"
+              : "manufacturer";
+          setProvider(draft.provider);
           setWarrantyType(mappedType);
-          setDurationMonths(Number(result.warranty?.duration_months) || 0);
-          setStartDate(result.warranty?.start_date || "");
-          setEndDate(result.warranty?.end_date || "");
-          setHasExplicitEndDate(Boolean(result.warranty?.end_date));
-          setCommencementBasis(result.warranty?.start_date ? "custom" : "pending_verification");
-          setPartsCoverage(result.warranty?.parts_coverage || "");
-          setLabourCoverage(result.warranty?.labour_coverage || "");
-          setExclusionsText((result.warranty?.exclusions || []).join("; "));
-          setConditionsText((result.warranty?.conditions || []).join("; "));
+          setDurationMonths(draft.duration_months);
+          setStartDate(draft.start_date);
+          setEndDate(draft.end_date);
+          setHasExplicitEndDate(Boolean(draft.end_date));
+          setCommencementBasis(draft.start_date || draft.end_date ? "custom" : "pending_verification");
+          setPartsCoverage(draft.parts_coverage);
+          setLabourCoverage(draft.labour_coverage);
+          setExclusionsText(draft.exclusions.join("; "));
+          setConditionsText(draft.conditions.join("; "));
+          setClaimProcedure(draft.claim_procedure);
+          setExtractedRequiredDocs(draft.required_documents);
         } else {
-          setProvider(""); setDurationMonths(0); setCommencementBasis("pending_verification");
-          setStartDate(""); setEndDate(""); setHasExplicitEndDate(false);
-          setPartsCoverage(""); setLabourCoverage(""); setExclusionsText(""); setConditionsText("");
+          setProvider("");
+          setWarrantyType("manufacturer");
+          setDurationMonths(0);
+          setCommencementBasis("pending_verification");
+          setStartDate("");
+          setEndDate("");
+          setHasExplicitEndDate(false);
+          setPartsCoverage("");
+          setLabourCoverage("");
+          setExclusionsText("");
+          setConditionsText("");
+          setClaimProcedure("");
+          setExtractedRequiredDocs([]);
         }
 
         // Attach scanned document to staged documents automatically
@@ -354,9 +390,8 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
     reader.readAsDataURL(selectedFile);
   };
 
-  // Handle Form Submission
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Handle Form Submission (shared between form submit and partial-save warranty retry)
+  const submitProductRegistration = async () => {
     if (isSubmitting) return;
     setFormError(null);
 
@@ -370,11 +405,25 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       return;
     }
 
+    setFormError(null);
+    setPartialWarrantyError(null);
     setIsSubmitting(true);
 
     try {
-      const productId = `prod_${Date.now()}`;
-      const warrantyId = `warr_${Date.now()}`;
+      if (!saveProgressRef.current) {
+        const now = Date.now();
+        saveProgressRef.current = {
+          productId: `prod_${now}`,
+          warrantyId: `warr_${now}`,
+          uploadedDocs: {},
+          productSaved: false,
+          warrantySaved: false,
+          savedDocIds: [],
+        };
+      }
+      const progress = saveProgressRef.current;
+      const productId = progress.productId;
+      const warrantyId = progress.warrantyId;
 
       // Process Exclusions and Conditions
       const exclusions = exclusionsText
@@ -388,8 +437,11 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         .filter(Boolean);
 
       // Verified commencement date determination
-      const finalStartDate = commencementBasis === "pending_verification" ? "" : startDate;
-      const finalEndDate = hasExplicitEndDate && commencementBasis !== "pending_verification" ? endDate : "";
+      const finalStartDate = commencementBasis === "pending_verification" ? "" : startDate.trim();
+      const finalEndDate =
+        commencementBasis !== "pending_verification" && (hasExplicitEndDate || Boolean(endDate.trim()))
+          ? endDate.trim()
+          : "";
 
       const effectiveUserId = user.id || "usr_guest";
 
@@ -406,17 +458,21 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         };
       }
 
-      // 1. Upload binary attachments to Firebase Storage first so failed uploads abort before writing records
+      // 1. Upload binary attachments once to Firebase Storage; reuse existing uploads on retry
       const preparedDocs: UploadedDocument[] = [];
-      const savedDocIds: string[] = [];
+      const docIds: string[] = [];
       for (let idx = 0; idx < stagedDocuments.length; idx++) {
         const sDoc = stagedDocuments[idx];
-        const docId = `doc_${Date.now()}_${idx}`;
-        let storagePath: string | undefined;
+        const existingUpload = progress.uploadedDocs[sDoc.id];
+        const docId = existingUpload?.docId || `doc_${Date.now()}_${idx}`;
+        let storagePath = existingUpload?.storagePath;
 
-        if (sDoc.file && effectiveUserId && !isDemoModeActive()) {
-          const uploadRes = await uploadDocumentToStorage(effectiveUserId, sDoc.file, docId);
-          storagePath = uploadRes.storagePath;
+        if (!existingUpload) {
+          if (sDoc.file && effectiveUserId && !isDemoModeActive()) {
+            const uploadRes = await uploadDocumentToStorage(effectiveUserId, sDoc.file, docId);
+            storagePath = uploadRes.storagePath;
+          }
+          progress.uploadedDocs[sDoc.id] = { docId, storagePath };
         }
 
         const docType: UploadedDocument["documentType"] =
@@ -441,15 +497,32 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           ...(extractionResult ? { extractionResult } : {}),
         };
         preparedDocs.push(uploadedDoc);
-        savedDocIds.push(docId);
+        docIds.push(docId);
       }
 
-      // 2. Create warranty record only when the user supplied warranty information
-      const hasWarrantyDetails = Boolean(
-        provider.trim() || Number(durationMonths) > 0 || finalStartDate || finalEndDate ||
-        partsCoverage.trim() || labourCoverage.trim() || exclusions.length || conditions.length ||
-        hasExtendedWarranty
-      );
+      // 2. Build warranty record when extracted/entered/extended warranty terms exist
+      const mappedEditableType =
+        warrantyType === "seller"
+          ? "retailer"
+          : warrantyType === "protection_plan"
+          ? "commercial"
+          : warrantyType;
+      const hasWarrantyDetails =
+        hasEditableWarrantyDetails({
+          provider,
+          type: mappedEditableType,
+          duration_months: Number(durationMonths) || 0,
+          start_date: finalStartDate,
+          end_date: finalEndDate,
+          parts_coverage: partsCoverage,
+          labour_coverage: labourCoverage,
+          special_coverage: "",
+          exclusions,
+          conditions,
+          claim_procedure: claimProcedure,
+          required_documents: extractedRequiredDocs,
+        }) || hasExtendedWarranty;
+
       const serviceContacts = extractionResult?.warranty?.service_contacts
         ? {
             ...(extractionResult.warranty.service_contacts.phone ? { phone: extractionResult.warranty.service_contacts.phone } : {}),
@@ -459,30 +532,45 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           }
         : {};
 
-      const newWarranty: WarrantyRecord | null = hasWarrantyDetails ? {
-        id: warrantyId,
-        productId,
-        userId: effectiveUserId,
-        provider: provider.trim(),
-        warrantyType,
-        durationMonths: Number(durationMonths) || 0,
-        commencementBasis,
-        startDate: finalStartDate,
-        endDate: finalEndDate,
-        partsCoverage,
-        labourCoverage,
-        exclusions,
-        conditions,
-        claimProcedure: "",
-        requiredDocuments: stagedDocuments.map((d) => d.name),
-        serviceContacts,
-        ...(extendedDetails ? { extendedWarranty: extendedDetails } : {}),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      } : null;
+      const linkedSourceDoc =
+        preparedDocs.find((d) => d.documentType !== "invoice") || preparedDocs[0];
+      const mergedRequiredDocuments = Array.from(
+        new Set([...extractedRequiredDocs, ...stagedDocuments.map((d) => d.name)].filter(Boolean))
+      );
 
-      // 3. Construct Product Item (never pass undefined warrantyId)
-      const rawProduct: ProductItem = {
+      const nowIso = new Date().toISOString();
+      const newWarranty: WarrantyRecord | null = hasWarrantyDetails
+        ? {
+            id: warrantyId,
+            productId,
+            userId: effectiveUserId,
+            provider: provider.trim(),
+            warrantyType,
+            durationMonths: Number(durationMonths) || 0,
+            commencementBasis,
+            startDate: finalStartDate,
+            endDate: finalEndDate,
+            partsCoverage,
+            labourCoverage,
+            exclusions,
+            conditions,
+            claimProcedure: claimProcedure.trim(),
+            requiredDocuments: mergedRequiredDocuments,
+            serviceContacts,
+            ...(linkedSourceDoc
+              ? {
+                  policyDocumentId: linkedSourceDoc.id,
+                  warrantyDocumentRef: linkedSourceDoc.fileName,
+                }
+              : {}),
+            ...(extendedDetails ? { extendedWarranty: extendedDetails } : {}),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }
+        : null;
+
+      // 3. Construct base Product Item without a dangling warrantyId until warranty link succeeds
+      const baseProductInput: ProductItem = {
         id: productId,
         userId: effectiveUserId,
         name: name.trim(),
@@ -495,31 +583,64 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
         purchasePrice: typeof purchasePrice === "number" ? purchasePrice : parseFloat(purchasePrice) || 0,
         currency: currency.toUpperCase().trim() || "INR",
         invoiceNumber: invoiceNumber.trim(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        status: "active", // dynamically computed by computeProductStatus
-        ...(newWarranty ? { warrantyId } : {}),
-        documentIds: savedDocIds,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        status: "pending_verification",
+        documentIds: docIds,
       };
+      const baseProduct = computeProductStatus(baseProductInput, []);
 
-      // Calculate dynamic warranty status using verified dates & terms
-      const computedProduct = computeProductStatus(rawProduct, newWarranty ? [newWarranty] : []);
-
-      // 4. Persist product FIRST to Firestore, then warranty & document metadata
-      await saveProductAsync(computedProduct);
-      if (newWarranty) await saveWarrantyAsync(newWarranty);
-      for (const preparedDoc of preparedDocs) {
-        await saveDocumentAsync(preparedDoc);
+      // 4. Persist base product once (reused safely on retry)
+      if (!progress.productSaved) {
+        await saveProductAsync(baseProduct);
+        progress.productSaved = true;
       }
 
+      // 5. Persist document metadata records not yet saved
+      for (const preparedDoc of preparedDocs) {
+        if (!progress.savedDocIds.includes(preparedDoc.id)) {
+          await saveDocumentAsync(preparedDoc);
+          progress.savedDocIds.push(preparedDoc.id);
+        }
+      }
+
+      // 6. Save warranty record and atomically update product.warrantyId + recomputed status
+      let finalProduct = baseProduct;
+      if (newWarranty) {
+        try {
+          const linkedResult = await saveProductWithWarrantyAsync(baseProductInput, newWarranty);
+          progress.warrantySaved = true;
+          finalProduct = linkedResult.product;
+        } catch (warrantyErr: unknown) {
+          console.error("Warranty link error after saving product:", warrantyErr);
+          const reason =
+            warrantyErr instanceof Error
+              ? warrantyErr.message
+              : "Failed to save and link the warranty record.";
+          setPartialSavedProduct(baseProduct);
+          setPartialWarrantyError(
+            `Product "${baseProduct.name}" was saved to your vault, but its warranty record could not be linked (${reason}). Retry below to link the warranty without creating a duplicate product.`
+          );
+          setIsSubmitting(false);
+          return;
+        }
+      }
+
+      saveProgressRef.current = null;
+      setPartialSavedProduct(null);
       setIsSubmitting(false);
-      onProductCreated(computedProduct);
+      onProductCreated(finalProduct);
       onNavigate("products");
     } catch (err: unknown) {
       console.error("Save product error:", err);
       setIsSubmitting(false);
       setFormError(err instanceof Error ? err.message : "Failed to save product to vault.");
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitProductRegistration();
   };
 
   return (
@@ -698,6 +819,21 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 <div className="text-xs text-emerald-700 mt-0.5">
                   Form fields pre-filled below. Review and verify every field before saving to your vault.
                 </div>
+                {hasExtractedWarrantyInfo(extractionResult.warranty) ? (
+                  <div className="text-xs text-emerald-800 font-medium mt-1">
+                    Printed warranty details were detected and pre-filled in Section 3 below for verification.
+                  </div>
+                ) : ["invoice", "receipt", "purchase_order"].includes(
+                    (extractionResult.document_type || "").toLowerCase()
+                  ) ? (
+                  <div className="text-xs text-amber-800 font-medium mt-1">
+                    No warranty information found in this invoice.
+                  </div>
+                ) : (
+                  <div className="text-xs text-amber-800 font-medium mt-1">
+                    No warranty terms could be verified from this document. Enter Section 3 terms manually if available.
+                  </div>
+                )}
               </div>
             </div>
             <button
@@ -755,6 +891,43 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
           <div className="space-y-1">
             <div className="font-bold text-amber-950">Potential Duplicate Registration Warning</div>
             <div className="leading-relaxed">{duplicateWarning}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Partial Save Error (Product Saved, Warranty Failed to Link) */}
+      {partialWarrantyError && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2.5 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold">Product Saved — Warranty Linking Incomplete</div>
+              <div className="leading-relaxed">{partialWarrantyError}</div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-7">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void submitProductRegistration()}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold text-xs transition-colors cursor-pointer"
+            >
+              {isSubmitting ? "Retrying Warranty Link..." : "Retry Linking Warranty"}
+            </button>
+            {partialSavedProduct && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  saveProgressRef.current = null;
+                  onProductCreated(partialSavedProduct);
+                  onNavigate("products");
+                }}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold text-xs transition-colors cursor-pointer"
+              >
+                Continue to Products Without Warranty
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1011,8 +1184,9 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                 onChange={(e) => {
                   const m = parseInt(e.target.value) || 0;
                   setDurationMonths(m);
-                  if (startDate) {
+                  if (startDate && m > 0) {
                     recalculateEndDate(startDate, m);
+                    setHasExplicitEndDate(true);
                   }
                 }}
                 className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 focus:outline-blue-600 text-xs transition-colors"
@@ -1070,7 +1244,10 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
                   <input
                     type="date"
                     value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
+                    onChange={(e) => {
+                      setEndDate(e.target.value);
+                      setHasExplicitEndDate(Boolean(e.target.value));
+                    }}
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-slate-900 focus:outline-blue-600 text-xs transition-colors"
                   />
                 </div>
@@ -1360,6 +1537,11 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Persisting to Cloud Vault...</span>
+              </>
+            ) : partialWarrantyError ? (
+              <>
+                <Save className="w-4 h-4" />
+                <span>Retry Linking Warranty</span>
               </>
             ) : (
               <>
