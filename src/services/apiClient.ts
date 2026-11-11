@@ -73,8 +73,17 @@ export async function parseSafeApiResponse<T>(
   fallbackMessage: string,
   unwrapData = true
 ): Promise<T> {
+  if (res.type === "opaqueredirect" || res.status === 0) {
+    throw new ApiClientError(
+      "API request was blocked or redirected unexpectedly. Verify the Express /api backend is reachable.",
+      "API_ROUTING_ERROR",
+      res.status || 502
+    );
+  }
+
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
   const rawText = await res.text();
+  const trimmed = rawText.trim();
   const looksLikeHtml =
     contentType.includes("text/html") || /^\s*(?:<!doctype|<html)\b/i.test(rawText);
 
@@ -86,11 +95,23 @@ export async function parseSafeApiResponse<T>(
     );
   }
 
-  if (!rawText.trim()) {
+  if (!trimmed) {
     throw new ApiClientError(
       `${fallbackMessage} (${res.status || "empty response"})`,
       inferCodeFromStatus(res.status),
-      res.status
+      res.status || 502
+    );
+  }
+
+  const isJsonContentType = contentType.includes("json");
+  const looksLikeJsonObjectOrArray = trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (!isJsonContentType && !looksLikeJsonObjectOrArray) {
+    throw new ApiClientError(
+      !res.ok
+        ? `${fallbackMessage} (HTTP ${res.status}, unexpected ${contentType || "non-JSON"} response).`
+        : `API returned a non-JSON response (${contentType || "unknown content type"}, HTTP ${res.status}).`,
+      !res.ok ? inferCodeFromStatus(res.status) : "API_ROUTING_ERROR",
+      res.status || 502
     );
   }
 
@@ -100,7 +121,7 @@ export async function parseSafeApiResponse<T>(
   } catch {
     throw new ApiClientError(
       `API returned a non-JSON response (${contentType || "unknown content type"}, HTTP ${res.status}).`,
-      contentType.includes("json") ? "EXTRACTION_RESPONSE_ERROR" : "API_ROUTING_ERROR",
+      isJsonContentType ? "EXTRACTION_RESPONSE_ERROR" : "API_ROUTING_ERROR",
       res.status || 502
     );
   }

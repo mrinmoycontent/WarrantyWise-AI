@@ -13,6 +13,13 @@ import {
   Loader2,
   UploadCloud,
 } from "lucide-react";
+import {
+  inspectCameraEnvironment,
+  queryCameraPermissionState,
+  mapCameraErrorDetails,
+  requestBestCameraStream,
+  stopMediaStreamTracks,
+} from "../utils/cameraSupport.ts";
 
 /**
  * Returns true only for mobile/tablet browsers where the OS natively opens the
@@ -41,23 +48,9 @@ interface CameraCaptureModalProps {
   onChooseFileInstead?: () => void;
 }
 
-function mapCameraErrorMessage(err: unknown): string {
-  const errObj = typeof err === "object" && err !== null ? (err as { name?: string; message?: string }) : {};
-  const name = errObj.name || "";
-
-  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "Camera permission was denied. Allow camera access in your browser site settings and click Try Again, or use Select File from Device instead.";
-  }
-  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-    return "No camera device was detected on this computer. Connect a webcam or upload a document file from your device.";
-  }
-  if (name === "NotReadableError" || name === "TrackStartError") {
-    return "Your camera is currently busy in another application. Close the other app and retry, or upload a file from your device.";
-  }
-  if (name === "SecurityError") {
-    return "Camera access requires a secure HTTPS connection (or localhost).";
-  }
-  return errObj.message || "Unable to access your camera. Please check permissions or upload a document file instead.";
+interface VideoDeviceOption {
+  deviceId: string;
+  label: string;
 }
 
 export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
@@ -72,24 +65,22 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const capturedUrlRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  const streamAttemptRef = useRef(0);
 
   const [isStarting, setIsStarting] = useState(false);
   const [isStreamReady, setIsStreamReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [capturedPreviewUrl, setCapturedPreviewUrl] = useState<string | null>(null);
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
+  const [videoDevices, setVideoDevices] = useState<VideoDeviceOption[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
+
+  isOpenRef.current = isOpen;
 
   const stopCameraTracks = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          // Ignore track cleanup errors on already-stopped tracks
-        }
-      });
-      streamRef.current = null;
-    }
+    stopMediaStreamTracks(streamRef.current);
+    streamRef.current = null;
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -105,86 +96,148 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     setCapturedFile(null);
   }, []);
 
-  const startCameraStream = useCallback(async () => {
-    stopCameraTracks();
-    revokeCapturedPreview();
-    setCameraError(null);
-
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setCameraError(
-        "Live camera capture is not supported in this browser or requires HTTPS/localhost. You can choose a file from your device instead."
-      );
-      return;
+  const attachStreamToVideo = useCallback(async (mediaStream: MediaStream) => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.srcObject !== mediaStream) {
+      video.srcObject = mediaStream;
     }
-
-    setIsStarting(true);
     try {
-      let mediaStream: MediaStream;
-      try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
-          audio: false,
-        });
-      } catch (constraintErr: unknown) {
-        const errName = (constraintErr as { name?: string })?.name;
-        if (errName === "OverconstrainedError" || errName === "ConstraintNotSatisfiedError") {
-          mediaStream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-        } else {
-          throw constraintErr;
-        }
-      }
-
-      if (!isMountedRef.current) {
-        mediaStream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-
-      streamRef.current = mediaStream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-        try {
-          await videoRef.current.play();
-        } catch {
-          // Ignore autoplay promise rejection if metadata callback starts playback
-        }
-      }
-      setIsStreamReady(true);
-    } catch (err) {
-      setCameraError(mapCameraErrorMessage(err));
-    } finally {
-      if (isMountedRef.current) {
-        setIsStarting(false);
-      }
+      await video.play();
+    } catch {
+      // Ignore autoplay interruption when metadata/canplay drives playback
     }
-  }, [revokeCapturedPreview, stopCameraTracks]);
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      setIsStreamReady(true);
+    }
+  }, []);
 
-  // Start stream only when the modal opens; clean up tracks whenever it closes.
-  useEffect(() => {
-    if (isOpen) {
-      startCameraStream();
-    } else {
+  const refreshVideoDevices = useCallback(async (activeStream: MediaStream) => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (!isMountedRef.current || !isOpenRef.current) return;
+      const cams = devices
+        .filter((d) => d.kind === "videoinput")
+        .map((d, index) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Camera ${index + 1}`,
+        }));
+      setVideoDevices(cams);
+
+      const activeTrackDeviceId = activeStream.getVideoTracks?.()[0]?.getSettings?.().deviceId;
+      if (activeTrackDeviceId) {
+        setSelectedDeviceId(activeTrackDeviceId);
+      }
+    } catch {
+      // Enumerating labels is optional UX enhancement
+    }
+  }, []);
+
+  const startCameraStream = useCallback(
+    async (preferredDeviceId?: string) => {
+      const attemptId = ++streamAttemptRef.current;
       stopCameraTracks();
       revokeCapturedPreview();
       setCameraError(null);
+
+      const envCheck = inspectCameraEnvironment();
+      if (!envCheck.ok) {
+        setCameraError(envCheck.message || "Unable to access camera in this browser context.");
+        return;
+      }
+
+      setIsStarting(true);
+      const permissionState = await queryCameraPermissionState();
+
+      try {
+        const mediaStream = await requestBestCameraStream(
+          (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+          preferredDeviceId
+        );
+
+        // Cancel race guard: if modal closed or a newer attempt started while awaiting permission, release tracks immediately
+        if (
+          !isMountedRef.current ||
+          !isOpenRef.current ||
+          attemptId !== streamAttemptRef.current
+        ) {
+          stopMediaStreamTracks(mediaStream);
+          return;
+        }
+
+        streamRef.current = mediaStream;
+        await attachStreamToVideo(mediaStream);
+        setIsStreamReady(true);
+        void refreshVideoDevices(mediaStream);
+      } catch (err) {
+        if (!isMountedRef.current || attemptId !== streamAttemptRef.current) {
+          return;
+        }
+        const mapped = mapCameraErrorDetails(err, {
+          inEmbeddedFrame: envCheck.inEmbeddedFrame,
+          permissionsPolicyAllowsCamera: envCheck.permissionsPolicyAllowsCamera,
+          permissionState,
+        });
+        setCameraError(mapped.message);
+      } finally {
+        if (isMountedRef.current && attemptId === streamAttemptRef.current) {
+          setIsStarting(false);
+        }
+      }
+    },
+    [attachStreamToVideo, refreshVideoDevices, revokeCapturedPreview, stopCameraTracks]
+  );
+
+  // Sync active stream onto the <video> element after Retake remounts it
+  useEffect(() => {
+    if (isOpen && !capturedPreviewUrl && streamRef.current && videoRef.current) {
+      void attachStreamToVideo(streamRef.current);
+    }
+  }, [isOpen, capturedPreviewUrl, attachStreamToVideo]);
+
+  // Start stream when modal opens; invalidate pending requests and stop tracks when closed
+  useEffect(() => {
+    if (isOpen) {
+      void startCameraStream();
+    } else {
+      streamAttemptRef.current += 1;
+      stopCameraTracks();
+      revokeCapturedPreview();
+      setCameraError(null);
+      setIsStarting(false);
     }
   }, [isOpen, startCameraStream, stopCameraTracks, revokeCapturedPreview]);
 
-  // Ensure tracks and object URLs are always released on unmount.
+  // Always release hardware tracks and blob URLs on unmount
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      streamAttemptRef.current += 1;
       stopCameraTracks();
       revokeCapturedPreview();
     };
   }, [stopCameraTracks, revokeCapturedPreview]);
+
+  const handleCancel = useCallback(() => {
+    streamAttemptRef.current += 1;
+    stopCameraTracks();
+    revokeCapturedPreview();
+    onClose();
+  }, [onClose, revokeCapturedPreview, stopCameraTracks]);
+
+  // Allow Escape key to cancel cleanly and release camera tracks
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        handleCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, handleCancel]);
 
   if (!isOpen) return null;
 
@@ -212,6 +265,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           setCameraError("Captured frame was empty. Please retake the photo.");
           return;
         }
+        revokeCapturedPreview();
         const photoFile = new File([blob], `camera_capture_${Date.now()}.jpg`, {
           type: "image/jpeg",
         });
@@ -219,7 +273,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         capturedUrlRef.current = previewUrl;
         setCapturedPreviewUrl(previewUrl);
         setCapturedFile(photoFile);
-        // Stop webcam stream immediately after capture so the camera light turns off.
+        // Stop webcam stream immediately after capture so the camera light turns off during review
         stopCameraTracks();
       },
       "image/jpeg",
@@ -228,22 +282,22 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   };
 
   const handleRetake = () => {
-    startCameraStream();
+    void startCameraStream(selectedDeviceId || undefined);
   };
 
   const handleUsePhoto = () => {
     if (!capturedFile) return;
     const fileToPass = capturedFile;
+    streamAttemptRef.current += 1;
     stopCameraTracks();
     revokeCapturedPreview();
     onCapture(fileToPass);
     onClose();
   };
 
-  const handleCancel = () => {
-    stopCameraTracks();
-    revokeCapturedPreview();
-    onClose();
+  const handleDeviceChange = (deviceId: string) => {
+    setSelectedDeviceId(deviceId);
+    void startCameraStream(deviceId);
   };
 
   return (
@@ -267,14 +321,31 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
               <p className="text-xs text-slate-500">{subtitle}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleCancel}
-            aria-label="Close camera modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2">
+            {videoDevices.length > 1 && !capturedPreviewUrl && (
+              <select
+                aria-label="Select camera device"
+                value={selectedDeviceId}
+                onChange={(e) => handleDeviceChange(e.target.value)}
+                className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 max-w-[180px]"
+              >
+                {videoDevices.map((cam) => (
+                  <option key={cam.deviceId} value={cam.deviceId}>
+                    {cam.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={handleCancel}
+              aria-label="Close camera modal"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Viewport Area */}
@@ -288,7 +359,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={startCameraStream}
+                  onClick={() => void startCameraStream(selectedDeviceId || undefined)}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   Try Camera Again
@@ -322,6 +393,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                 playsInline
                 muted
                 onLoadedMetadata={() => setIsStreamReady(true)}
+                onCanPlay={() => setIsStreamReady(true)}
                 className="max-h-[420px] w-full object-contain rounded-lg bg-black"
               />
               {isStarting && (
@@ -339,7 +411,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           <span className="text-[11px] text-slate-500">
             {capturedFile
               ? "Review sharpness before running extraction."
-              : "Camera stream closes automatically after capture or cancel."}
+              : "Camera stream stops automatically after capture or cancel."}
           </span>
 
           <div className="flex items-center gap-2 ml-auto">

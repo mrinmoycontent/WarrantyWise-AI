@@ -5,8 +5,19 @@
 
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
 import { terminate } from "firebase/firestore";
 import { db } from "../services/firebase.ts";
+import { createServerApp } from "../../server/app.ts";
+import {
+  inspectCameraEnvironment,
+  mapCameraErrorDetails,
+  requestBestCameraStream,
+  stopMediaStreamTracks,
+} from "../utils/cameraSupport.ts";
 
 if (typeof globalThis.localStorage === "undefined") {
   const store = new Map<string, string>();
@@ -1310,6 +1321,221 @@ describe("Tier 2 Symptom Hygiene & Single Disclaimer (Scenario A vs Scenario B)"
     assert.doesNotMatch(thirdPc.reasoning, /no[\s-]?power|battery/i);
     assert.match(third.claim_draft.body, /Primary issue reported:\s+Camera autofocus rattling/);
     assert.match(third.claim_draft.body, /- Screen flickering on cold boot/);
+  });
+});
+
+describe("Production Express Server & API Routing Stabilization", () => {
+  test("Mounts /api before static SPA fallback and returns JSON across health, 404, and unauth endpoints", async () => {
+    const tempDist = fs.mkdtempSync(path.join(os.tmpdir(), "ww-dist-"));
+    fs.writeFileSync(path.join(tempDist, "index.html"), "<!doctype html><html><body>SPA</body></html>");
+    const app = createServerApp({ distPath: tempDist });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      // 1. GET /api/health -> HTTP 200 JSON + Permissions-Policy
+      const healthRes = await fetch(`${base}/api/health`);
+      assert.equal(healthRes.status, 200);
+      assert.match(healthRes.headers.get("content-type") || "", /application\/json/i);
+      assert.equal(healthRes.headers.get("permissions-policy"), "camera=(self)");
+      assert.equal(healthRes.headers.get("cache-control"), "no-store");
+      const healthJson = (await healthRes.json()) as { status: string; service: string };
+      assert.equal(healthJson.status, "ok");
+      assert.equal(healthJson.service, "WarrantyWise AI Engine");
+
+      // 2. GET /api/non-existent-route -> HTTP 404 JSON (never index.html)
+      const missingRes = await fetch(`${base}/api/non-existent-route`);
+      assert.equal(missingRes.status, 404);
+      assert.match(missingRes.headers.get("content-type") || "", /application\/json/i);
+      const missingJson = (await missingRes.json()) as { error: string; code: string };
+      assert.match(missingJson.error, /API endpoint not found/);
+
+      // 3. Unauthenticated POST /api/claim-copilot -> HTTP 401 JSON AUTH_ERROR
+      const unauthRes = await fetch(`${base}/api/claim-copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(unauthRes.status, 401);
+      assert.match(unauthRes.headers.get("content-type") || "", /application\/json/i);
+      const unauthJson = (await unauthRes.json()) as { code: string };
+      assert.equal(unauthJson.code, "AUTH_ERROR");
+
+      // 4. Forged JWT POST /api/claim-copilot -> HTTP 401 JSON AUTH_ERROR
+      const forgedRes = await fetch(`${base}/api/claim-copilot`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer aaa.bbb.ccc",
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(forgedRes.status, 401);
+      const forgedJson = (await forgedRes.json()) as { code: string };
+      assert.equal(forgedJson.code, "AUTH_ERROR");
+
+      // 5. SPA HTML page serves index.html with camera Permissions-Policy header
+      const spaRes = await fetch(`${base}/`);
+      assert.equal(spaRes.status, 200);
+      assert.match(spaRes.headers.get("content-type") || "", /text\/html/i);
+      assert.equal(spaRes.headers.get("permissions-policy"), "camera=(self)");
+
+      // 6. Frontend parseSafeApiResponse rejects HTML 200 & non-JSON 502 without JSON.parse crashes
+      const html200 = new Response("<!doctype html><html><body>Fallback</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+      await assert.rejects(
+        () => parseSafeApiResponse(html200, "Failed"),
+        (err: unknown) => err instanceof ApiClientError && err.code === "API_ROUTING_ERROR"
+      );
+
+      const plain502 = new Response("Bad Gateway", {
+        status: 502,
+        headers: { "Content-Type": "text/plain" },
+      });
+      await assert.rejects(
+        () => parseSafeApiResponse(plain502, "Gateway failed"),
+        (err: unknown) => err instanceof ApiClientError && err.status === 502
+      );
+    } finally {
+      server.close();
+      fs.rmSync(tempDist, { recursive: true, force: true });
+    }
+  });
+
+  test("Production package.json, Vite preview middleware, and metadata permissions are properly configured", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      scripts?: Record<string, string>;
+    };
+    assert.ok(pkg.dependencies?.tsx, "tsx must be in runtime dependencies for production npm start");
+    assert.ok(pkg.scripts?.build?.includes("server.ts"), "build script compiles production server");
+    assert.ok(pkg.scripts?.start?.includes("server"), "start script launches Express server");
+
+    const viteCfg = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
+    assert.match(viteCfg, /configurePreviewServer/);
+    assert.match(viteCfg, /configureServer/);
+
+    const metadata = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "metadata.json"), "utf8")) as {
+      requestFramePermissions?: string[];
+    };
+    assert.ok(
+      Array.isArray(metadata.requestFramePermissions) && metadata.requestFramePermissions.includes("camera"),
+      "metadata.json must request camera frame permission for hosted iframes"
+    );
+  });
+});
+
+describe("Camera Permissions, Policy, Constraint Fallbacks & Lifecycle", () => {
+  test("Maps NotAllowedError, NotFoundError, NotReadableError, OverconstrainedError, and SecurityError distinctly", () => {
+    const notAllowed = mapCameraErrorDetails({ name: "NotAllowedError" });
+    assert.equal(notAllowed.code, "NotAllowedError");
+    assert.match(notAllowed.message, /permission was denied/i);
+
+    const iframePolicyBlocked = mapCameraErrorDetails(
+      { name: "NotAllowedError" },
+      { inEmbeddedFrame: true, permissionsPolicyAllowsCamera: false }
+    );
+    assert.equal(iframePolicyBlocked.code, "PermissionsPolicyError");
+    assert.match(iframePolicyBlocked.message, /embedded iframe Permissions Policy/i);
+
+    const notFound = mapCameraErrorDetails({ name: "NotFoundError" });
+    assert.equal(notFound.code, "NotFoundError");
+    assert.match(notFound.message, /No camera device was detected/i);
+
+    const notReadable = mapCameraErrorDetails({ name: "NotReadableError" });
+    assert.equal(notReadable.code, "NotReadableError");
+    assert.match(notReadable.message, /busy in another application/i);
+
+    const overconstrained = mapCameraErrorDetails({ name: "OverconstrainedError" });
+    assert.equal(overconstrained.code, "OverconstrainedError");
+    assert.match(overconstrained.message, /unsupported|resolution|constraints/i);
+
+    const security = mapCameraErrorDetails({ name: "SecurityError" });
+    assert.equal(security.code, "SecurityError");
+    assert.match(security.message, /HTTPS/i);
+  });
+
+  test("Detects insecure contexts, embedded Permissions-Policy blocks, and falls back across constraints", async () => {
+    // Simulate embedded iframe with Permissions-Policy blocking camera
+    const blockedCheck = inspectCameraEnvironment({
+      windowObj: { isSecureContext: true, self: {}, top: {} },
+      documentObj: {
+        permissionsPolicy: { allowsFeature: (f: string) => f !== "camera" },
+      },
+      navigatorObj: {
+        mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+      },
+    });
+    assert.equal(blockedCheck.ok, false);
+    assert.equal(blockedCheck.errorCode, "PermissionsPolicyError");
+    assert.equal(blockedCheck.inEmbeddedFrame, true);
+    assert.equal(blockedCheck.permissionsPolicyAllowsCamera, false);
+
+    // Simulate insecure HTTP
+    const insecureCheck = inspectCameraEnvironment({
+      windowObj: { isSecureContext: false, self: undefined, top: undefined },
+      navigatorObj: {
+        mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+      },
+    });
+    assert.equal(insecureCheck.ok, false);
+    assert.equal(insecureCheck.errorCode, "SecurityError");
+
+    // Simulate healthy HTTPS top-level browser
+    const validCheck = inspectCameraEnvironment({
+      windowObj: { isSecureContext: true, self: undefined, top: undefined },
+      documentObj: { permissionsPolicy: { allowsFeature: () => true } },
+      navigatorObj: {
+        mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+      },
+    });
+    assert.equal(validCheck.ok, true);
+    assert.equal(validCheck.inEmbeddedFrame, false);
+    assert.equal(validCheck.permissionsPolicyAllowsCamera, true);
+
+    // Constraint fallback sequence: recovers when 1080p fails OverconstrainedError
+    let calls = 0;
+    const fakeTrackStopped = { value: false };
+    const fakeStream = {
+      getTracks: () => [
+        {
+          stop: () => {
+            fakeTrackStopped.value = true;
+          },
+        },
+      ],
+    } as unknown as MediaStream;
+
+    const stream = await requestBestCameraStream(async (constraints) => {
+      calls += 1;
+      if (calls === 1) {
+        assert.ok(typeof constraints.video === "object");
+        throw { name: "OverconstrainedError" };
+      }
+      return fakeStream;
+    });
+    assert.equal(calls, 2);
+    assert.equal(stream, fakeStream);
+    assert.equal(stopMediaStreamTracks(stream), 1);
+    assert.equal(fakeTrackStopped.value, true);
+
+    // Fails fast without redundant retries on NotAllowedError
+    let deniedAttempts = 0;
+    await assert.rejects(
+      () =>
+        requestBestCameraStream(async () => {
+          deniedAttempts += 1;
+          throw { name: "NotAllowedError" };
+        }),
+      (err: unknown) => (err as { name?: string })?.name === "NotAllowedError"
+    );
+    assert.equal(deniedAttempts, 1);
   });
 });
 

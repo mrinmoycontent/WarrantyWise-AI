@@ -1,17 +1,42 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 import { defineConfig, Plugin } from 'vite';
 import express from 'express';
 import { apiRouter } from './server/apiRouter.ts';
 
-function devApiPlugin(): Plugin {
+dotenv.config({ path: ['.env.local', '.env'] });
+
+function apiMiddlewarePlugin(): Plugin {
   const app = express();
-  app.use('/api', apiRouter);
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(self)');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+  app.use(
+    '/api',
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    apiRouter
+  );
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl || req.url}`,
+      code: 'SERVER_ERROR',
+    });
+  });
 
   return {
-    name: 'dev-api-middleware',
+    name: 'warrantywise-api-middleware',
     configureServer(server) {
+      server.middlewares.use(app);
+    },
+    configurePreviewServer(server) {
       server.middlewares.use(app);
     },
   };
@@ -19,10 +44,10 @@ function devApiPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), devApiPlugin()],
+    plugins: [react(), tailwindcss(), apiMiddlewarePlugin()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.dirname(fileURLToPath(import.meta.url)),
       },
     },
     server: {
