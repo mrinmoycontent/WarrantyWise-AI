@@ -28,8 +28,10 @@ import {
   saveProductAsync,
   saveWarrantyAsync,
   saveDocumentAsync,
+  saveProductWithWarrantyAsync,
   computeProductStatus,
-  isDuplicateProduct,
+  getProducts,
+  getWarranties,
   isDemoModeActive,
   getUserProfile,
 } from "../services/storageService.ts";
@@ -50,8 +52,16 @@ import {
   hasEditableWarrantyDetails,
   mapExtractedWarrantyToDraft,
   buildWarrantyRecordFromExtraction,
+  buildProductProvenance,
+  findMatchingExistingProduct,
+  mergeScanIntoExistingProductAndWarranty,
   deriveWarrantyExpiryDate,
 } from "../utils/warrantyExtraction.ts";
+import {
+  getDocumentRoleLabel,
+  isPolicyDocumentType,
+  isProofOfPurchaseType,
+} from "../utils/documentClassification.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
 import type {
   DocumentExtractionResult,
@@ -116,6 +126,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     docSaved: boolean;
   } | null>(null);
   const [partialWarrantyError, setPartialWarrantyError] = useState<string | null>(null);
+  const [mergeIntoExisting, setMergeIntoExisting] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -129,6 +140,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setError(null);
     setExtraction(null);
     setSavedSuccess(false);
+    setMergeIntoExisting(true);
     resetPendingSaveProgress();
     // A new document starts with a clean extraction form. Never carry warranty
     // details from the previously scanned product into this document.
@@ -250,14 +262,32 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     setError(null);
     setPartialWarrantyError(null);
 
+    const activeDocName = fileName || "Invoice.jpg";
+    const matchedExisting = mergeIntoExisting
+      ? findMatchingExistingProduct(getProducts(), {
+          serialNumber: editableProduct.serial_number,
+          brand: editableProduct.brand,
+          model: editableProduct.model,
+          invoiceNumber: editableProduct.invoice_number,
+          name: editableProduct.name,
+        })
+      : undefined;
+    const matchedExistingWarranty = matchedExisting
+      ? getWarranties().find(
+          (w) =>
+            (matchedExisting.warrantyId && w.id === matchedExisting.warrantyId) ||
+            w.productId === matchedExisting.id
+        )
+      : undefined;
+
     if (!saveProgressRef.current) {
       const ts = Date.now();
       saveProgressRef.current = {
-        productId: `prod_${ts}`,
-        warrantyId: `warr_${ts}`,
+        productId: matchedExisting?.id || `prod_${ts}`,
+        warrantyId: matchedExistingWarranty?.id || matchedExisting?.warrantyId || `warr_${ts}`,
         docId: `doc_${ts}`,
         storagePath: "",
-        productSaved: false,
+        productSaved: Boolean(matchedExisting),
         warrantySaved: false,
         docSaved: false,
       };
@@ -279,8 +309,29 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         progress.storagePath = uploadRes.storagePath;
       }
 
-      const activeDocName = fileName || "Invoice.jpg";
-      const baseProduct: ProductItem = {
+      const incomingDocType = extraction?.document_type || "invoice";
+      const incomingPrice = Number(editableProduct.price) || 0;
+      const incomingCurrency = editableProduct.currency || "INR";
+      const productProv = buildProductProvenance({
+        finalValues: {
+          name: editableProduct.name.trim(),
+          brand: editableProduct.brand.trim(),
+          model: editableProduct.model.trim(),
+          serialNumber: editableProduct.serial_number.trim() || "PENDING-VERIFICATION",
+          category: editableProduct.category,
+          purchaseDate: editableProduct.purchase_date,
+          retailer: editableProduct.retailer,
+          purchasePrice: incomingPrice,
+          currency: incomingCurrency,
+          invoiceNumber: editableProduct.invoice_number,
+        },
+        extraction,
+        documentId: progress.docId,
+        documentName: activeDocName,
+        documentType: incomingDocType,
+      });
+
+      const incomingProduct: ProductItem = {
         id: progress.productId,
         userId: effectiveUserId,
         name: editableProduct.name.trim(),
@@ -290,16 +341,18 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
         category: editableProduct.category,
         purchaseDate: editableProduct.purchase_date,
         retailer: editableProduct.retailer,
-        purchasePrice: Number(editableProduct.price) || 0,
-        currency: editableProduct.currency || "INR",
+        purchasePrice: incomingPrice,
+        currency: incomingCurrency,
         invoiceNumber: editableProduct.invoice_number,
-        createdAt: new Date().toISOString(),
+        createdAt: matchedExisting?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status: "unknown",
         documentIds: [progress.docId],
+        entrySource: productProv.entrySource,
+        fieldProvenance: productProv.fieldProvenance,
       };
 
-      const newWarranty: WarrantyRecord | null = hasWarrantyDetails
+      const incomingWarranty: WarrantyRecord | null = hasWarrantyDetails
         ? buildWarrantyRecordFromExtraction({
             warrantyId: progress.warrantyId,
             productId: progress.productId,
@@ -308,29 +361,59 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             extraction,
             documentId: progress.docId,
             documentFileName: activeDocName,
+            documentType: incomingDocType,
           })
         : null;
 
-      // 2. Save product first if not yet persisted (without claiming warranty link until warranty saves)
+      const newDocument: UploadedDocument = {
+        id: progress.docId,
+        userId: effectiveUserId,
+        productId: progress.productId,
+        fileName: activeDocName,
+        fileSize: file?.size || 250000,
+        mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
+        fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
+        documentType: incomingDocType,
+        uploadedAt: new Date().toISOString(),
+        verifiedByUser: true,
+        ...(progress.storagePath ? { storagePath: progress.storagePath } : {}),
+        ...(extraction ? { extractionResult: extraction } : {}),
+      };
+
+      let targetProduct = incomingProduct;
+      let targetWarranty = incomingWarranty;
+      if (matchedExisting) {
+        const merged = mergeScanIntoExistingProductAndWarranty({
+          existingProduct: matchedExisting,
+          existingWarranty: matchedExistingWarranty,
+          incomingProduct,
+          incomingWarranty,
+          incomingDocument: newDocument,
+        });
+        targetProduct = merged.mergedProduct;
+        targetWarranty = merged.mergedWarranty;
+      }
+
+      // 2. Persist base product first if brand new (without claiming warranty link until warranty saves)
       if (!progress.productSaved) {
-        const initialProduct = computeProductStatus(baseProduct, []);
+        const initialProduct = computeProductStatus(
+          { ...targetProduct, warrantyId: undefined },
+          []
+        );
         await saveProductAsync(initialProduct);
         progress.productSaved = true;
       }
 
-      // 3. Persist warranty record and link product.warrantyId + recomputed status
-      let finalProduct = computeProductStatus(baseProduct, newWarranty ? [newWarranty] : []);
-      if (newWarranty) {
+      // 3. Persist warranty record (preserving canonical ID and never duplicating) + link product status
+      let finalProduct = computeProductStatus(targetProduct, targetWarranty ? [targetWarranty] : []);
+      if (targetWarranty) {
         try {
           if (!progress.warrantySaved) {
-            await saveWarrantyAsync(newWarranty);
+            await saveWarrantyAsync(targetWarranty);
             progress.warrantySaved = true;
           }
-          finalProduct = computeProductStatus(
-            { ...baseProduct, warrantyId: newWarranty.id },
-            [newWarranty]
-          );
-          await saveProductAsync(finalProduct);
+          const linked = await saveProductWithWarrantyAsync(targetProduct, targetWarranty);
+          finalProduct = linked.product;
         } catch (warrErr) {
           console.error("Warranty link error after product save:", warrErr);
           const msg =
@@ -341,24 +424,12 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
           setIsSaving(false);
           return;
         }
+      } else if (matchedExisting) {
+        await saveProductAsync(finalProduct);
       }
 
-      // 4. Persist uploaded document metadata (links back to product & avoids re-saving on retry)
+      // 4. Persist uploaded document metadata (deduplicated inside saveDocumentAsync)
       if (!progress.docSaved) {
-        const newDocument: UploadedDocument = {
-          id: progress.docId,
-          userId: effectiveUserId,
-          productId: progress.productId,
-          fileName: activeDocName,
-          fileSize: file?.size || 250000,
-          mimeType: normalizeDocumentMimeType(file?.type, fileName, filePreview) || "image/jpeg",
-          fileDataUrl: isDemoModeActive() ? (filePreview || "") : "",
-          documentType: extraction?.document_type || "invoice",
-          uploadedAt: new Date().toISOString(),
-          verifiedByUser: true,
-          ...(progress.storagePath ? { storagePath: progress.storagePath } : {}),
-          ...(extraction ? { extractionResult: extraction } : {}),
-        };
         await saveDocumentAsync(newDocument);
         progress.docSaved = true;
       }
@@ -379,10 +450,13 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   };
 
   const evidenceSummary = extraction ? buildExtractionEvidenceSummary(extraction) : [];
-  const duplicateCheck =
-    editableProduct.serial_number.trim().length >= 4
-      ? isDuplicateProduct(editableProduct.serial_number, editableProduct.brand)
-      : { isDuplicate: false };
+  const matchingExistingProduct = findMatchingExistingProduct(getProducts(), {
+    serialNumber: editableProduct.serial_number,
+    brand: editableProduct.brand,
+    model: editableProduct.model,
+    invoiceNumber: editableProduct.invoice_number,
+    name: editableProduct.name,
+  });
 
   const handleUseCameraClick = () => {
     setError(null);
@@ -599,7 +673,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 Extracted Document:
               </span>
               <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                {extraction.document_type.toUpperCase()}
+                {getDocumentRoleLabel(extraction.document_type)}
               </span>
               <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                 {extraction.extraction_status.toUpperCase()}
@@ -664,16 +738,29 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             </div>
           )}
 
-          {/* Duplicate Serial Warning */}
-          {duplicateCheck.isDuplicate && duplicateCheck.existingProduct && (
-            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold">Potential Duplicate Product Detected: </span>
-                <span>
-                  Serial number <span className="font-mono font-semibold">{editableProduct.serial_number}</span> already exists in your vault ({duplicateCheck.existingProduct.name}). Verify before saving to avoid duplicate records.
-                </span>
+          {/* Matching Product / Repeat Scan Prevention Banner */}
+          {matchingExistingProduct && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Matching Product Already in Vault: </span>
+                  <span>
+                    {matchingExistingProduct.name}
+                    {matchingExistingProduct.serialNumber ? ` (S/N: ${matchingExistingProduct.serialNumber})` : ""}
+                    {" "}matches this scan. Merging preserves existing verified details and prevents duplicate warranty records.
+                  </span>
+                </div>
               </div>
+              <label className="flex items-center gap-2 pl-6 font-semibold text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mergeIntoExisting}
+                  onChange={(e) => setMergeIntoExisting(e.target.checked)}
+                  className="h-4 w-4 rounded accent-blue-600"
+                />
+                <span>Update existing product and merge non-empty verified details (Prevents duplicates)</span>
+              </label>
             </div>
           )}
 
@@ -826,8 +913,19 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
               {/* Card 3: Warranty Terms & Clauses */}
               <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                  <h3 className="text-sm font-bold text-slate-900">Warranty Clauses & Protection Envelope</h3>
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Warranty Clauses & Coverage Details</h3>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {isPolicyDocumentType(extraction.document_type)
+                        ? `Source: Official Warranty Document (${fileName || "Uploaded Policy"})`
+                        : isProofOfPurchaseType(extraction.document_type)
+                        ? hasExtractedWarrantyInfo(extraction.warranty)
+                          ? `Source: Proof of Purchase (${fileName || "Invoice"}) — Not a full policy handbook; unprinted clauses remain blank`
+                          : "Source: Proof of Purchase — No warranty terms printed on this invoice"
+                        : `Source: ${getDocumentRoleLabel(extraction.document_type)}`}
+                    </div>
+                  </div>
                   {!hasEditableWarrantyDetails(editableWarranty) && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
                       NO WARRANTY INFO EXTRACTED
@@ -837,7 +935,9 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
                 {!hasEditableWarrantyDetails(editableWarranty) && (
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                    No warranty information found in this invoice. Leave blank to save only the product, or enter verified warranty details below before saving.
+                    {isProofOfPurchaseType(extraction.document_type)
+                      ? "No warranty information found in this invoice. Leave blank to save only the product, or enter warranty details below (tracked as manual unverified entry until a policy document is attached)."
+                      : "No warranty terms were extracted from this document. Leave blank to save the record, or add warranty details below."}
                   </div>
                 )}
 

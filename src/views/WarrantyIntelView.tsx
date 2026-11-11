@@ -251,16 +251,24 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                   </div>
                   {(warranty.exclusions?.length || 0) === 0 ? (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                      NOT FOUND
+                      {warranty.hasPolicyDocument || warranty.policyTermsExcerpt
+                        ? "NONE LISTED"
+                        : "POLICY UNAVAILABLE"}
                     </span>
                   ) : (
-                    <span className="text-xs text-slate-400">Extracted from saved warranty terms</span>
+                    <span className="text-xs text-slate-400">
+                      {warranty.verificationStatus === "manual_unverified"
+                        ? "Entered manually (unverified by policy doc)"
+                        : "Extracted from saved warranty terms"}
+                    </span>
                   )}
                 </div>
 
                 {(warranty.exclusions || []).length === 0 ? (
                   <p className="text-xs text-slate-500 italic">
-                    No exclusions identified in the saved warranty document. No generic manufacturer exclusions have been invented.
+                    {warranty.hasPolicyDocument || warranty.policyTermsExcerpt
+                      ? "No exclusions identified in the saved warranty policy document. No generic manufacturer exclusions have been invented."
+                      : "Exclusions cannot be confirmed as absent because no official warranty policy document has been supplied. No generic exclusions were invented."}
                   </p>
                 ) : (
                   <div className="grid sm:grid-cols-2 gap-3">

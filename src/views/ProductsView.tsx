@@ -42,6 +42,12 @@ import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
 import { validateDocumentUploadFile, normalizeDocumentMimeType } from "../utils/documentFiles.ts";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
+import {
+  deduplicateDocumentNames,
+  getDocumentRoleLabel,
+  isPolicyDocumentType,
+  isProofOfPurchaseType,
+} from "../utils/documentClassification.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -169,7 +175,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   };
 
   const getProductDocuments = (productId: string) => {
-    return documents.filter((d) => d.productId === productId);
+    const productDocs = documents.filter((d) => d.productId === productId);
+    const seen = new Set<string>();
+    return productDocs.filter((d) => {
+      const key = `${d.fileName.trim().toLowerCase()}::${d.documentType}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   };
 
   const getProductClaims = (productId: string) => {
@@ -227,6 +240,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const handleOpenEdit = (p: ProductItem, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const warr = getWarranty(p.id, p.warrantyId);
+    const linkedDoc = warr?.policyDocumentId
+      ? documents.find((d) => d.id === warr.policyDocumentId)
+      : undefined;
+    const isRealPolicyDoc = Boolean(
+      linkedDoc
+        ? isPolicyDocumentType(linkedDoc.documentType)
+        : warr?.policyDocumentId && warr?.hasPolicyDocument !== false && !isProofOfPurchaseType(warr?.sourceDocumentType)
+    );
     setEditError(null);
     setEditSuccessBanner(null);
     setEditingProductId(p.id);
@@ -249,12 +270,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       partsCoverage: warr?.partsCoverage || "",
       labourCoverage: warr?.labourCoverage || "",
       exclusionsText: (warr?.exclusions || []).join("\n"),
-      policyDocumentId: warr?.policyDocumentId || "",
-      warrantyDocumentRef: warr?.warrantyDocumentRef || "",
+      policyDocumentId: isRealPolicyDoc ? (warr?.policyDocumentId || "") : "",
+      warrantyDocumentRef: isRealPolicyDoc ? (warr?.warrantyDocumentRef || "") : "",
     });
   };
 
-  // Save Edit + Linked Warranty Record atomically to Firestore
+  // Save Edit + Linked Warranty Record atomically to Firestore preserving verified provenance
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || isSavingEdit) return;
@@ -292,6 +313,47 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       editingProduct.warrantyId ||
       `warr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+    const nowIso = new Date().toISOString();
+    const selectedPolicyDoc = editForm.policyDocumentId.trim()
+      ? documents.find((d) => d.id === editForm.policyDocumentId.trim())
+      : undefined;
+    const selectedIsPolicy = Boolean(
+      selectedPolicyDoc && isPolicyDocumentType(selectedPolicyDoc.documentType)
+    );
+    const existingPolicyDoc = existingWarr?.policyDocumentId
+      ? documents.find((d) => d.id === existingWarr.policyDocumentId)
+      : undefined;
+    const preservedPolicyId = selectedIsPolicy
+      ? selectedPolicyDoc!.id
+      : existingWarr?.policyDocumentId &&
+        (!existingPolicyDoc || isPolicyDocumentType(existingPolicyDoc.documentType))
+      ? existingWarr.policyDocumentId
+      : undefined;
+    const hasPolicyDocument = Boolean(
+      preservedPolicyId ||
+        existingWarr?.hasPolicyDocument ||
+        (editForm.warrantyDocumentRef.trim() && selectedIsPolicy)
+    );
+
+    // Track per-field edits without stripping existing document provenance on untouched fields
+    const updatedWarrProv = { ...(existingWarr?.fieldProvenance || {}) };
+    const markWarrIfChanged = (key: string, prevVal: unknown, nextVal: unknown) => {
+      if (String(prevVal ?? "").trim() !== String(nextVal ?? "").trim()) {
+        updatedWarrProv[key] = {
+          source: "edited_by_user",
+          verificationStatus: "user_unverified",
+          updatedAt: nowIso,
+        };
+      }
+    };
+    markWarrIfChanged("provider", existingWarr?.provider || "", editForm.provider.trim());
+    markWarrIfChanged("durationMonths", existingWarr?.durationMonths || 0, durationNum);
+    markWarrIfChanged("startDate", existingWarr?.startDate || "", editForm.startDate.trim());
+    markWarrIfChanged("endDate", existingWarr?.endDate || "", editForm.endDate.trim());
+    markWarrIfChanged("partsCoverage", existingWarr?.partsCoverage || "", editForm.partsCoverage.trim());
+    markWarrIfChanged("labourCoverage", existingWarr?.labourCoverage || "", editForm.labourCoverage.trim());
+    markWarrIfChanged("exclusions", (existingWarr?.exclusions || []).join("\n"), parsedExclusions.join("\n"));
+
     const warrantyToSave: WarrantyRecord | null = hasWarrantyDetails
       ? {
           id: canonicalWarrantyId,
@@ -327,23 +389,59 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           ...(existingWarr?.policyTermsExcerpt
             ? { policyTermsExcerpt: existingWarr.policyTermsExcerpt }
             : {}),
-          ...(editForm.policyDocumentId.trim()
-            ? { policyDocumentId: editForm.policyDocumentId.trim() }
-            : {}),
-          ...(editForm.warrantyDocumentRef.trim()
+          ...(preservedPolicyId ? { policyDocumentId: preservedPolicyId } : {}),
+          ...(selectedIsPolicy && selectedPolicyDoc
+            ? { warrantyDocumentRef: selectedPolicyDoc.fileName }
+            : hasPolicyDocument && editForm.warrantyDocumentRef.trim()
             ? { warrantyDocumentRef: editForm.warrantyDocumentRef.trim() }
+            : existingWarr?.warrantyDocumentRef && hasPolicyDocument
+            ? { warrantyDocumentRef: existingWarr.warrantyDocumentRef }
             : {}),
-          createdAt: existingWarr?.createdAt || new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          ...(existingWarr?.sourceDocumentId ? { sourceDocumentId: existingWarr.sourceDocumentId } : {}),
+          ...(existingWarr?.sourceDocumentName ? { sourceDocumentName: existingWarr.sourceDocumentName } : {}),
+          ...(existingWarr?.sourceDocumentType ? { sourceDocumentType: existingWarr.sourceDocumentType } : {}),
+          hasPolicyDocument,
+          verificationStatus: hasPolicyDocument
+            ? "verified_policy"
+            : existingWarr?.verificationStatus === "extracted_from_invoice"
+            ? "extracted_from_invoice"
+            : "manual_unverified",
+          entrySource:
+            existingWarr?.entrySource === "document_scan"
+              ? "mixed"
+              : existingWarr?.entrySource || "manual",
+          fieldProvenance: updatedWarrProv,
+          createdAt: existingWarr?.createdAt || nowIso,
+          updatedAt: nowIso,
         }
       : null;
 
     const mergedDocIds = Array.from(
       new Set([
         ...(editingProduct.documentIds || []),
-        ...(editForm.policyDocumentId.trim() ? [editForm.policyDocumentId.trim()] : []),
+        ...(preservedPolicyId ? [preservedPolicyId] : []),
       ])
     );
+
+    const updatedProdProv = { ...(editingProduct.fieldProvenance || {}) };
+    const markProdIfChanged = (key: string, prevVal: unknown, nextVal: unknown) => {
+      if (String(prevVal ?? "").trim() !== String(nextVal ?? "").trim()) {
+        updatedProdProv[key] = {
+          source: "edited_by_user",
+          verificationStatus: "user_unverified",
+          updatedAt: nowIso,
+        };
+      }
+    };
+    markProdIfChanged("name", editingProduct.name, editForm.name.trim());
+    markProdIfChanged("brand", editingProduct.brand, editForm.brand.trim());
+    markProdIfChanged("model", editingProduct.model, editForm.model.trim());
+    markProdIfChanged("serialNumber", editingProduct.serialNumber, editForm.serialNumber.trim());
+    markProdIfChanged("purchaseDate", editingProduct.purchaseDate, editForm.purchaseDate);
+    markProdIfChanged("retailer", editingProduct.retailer, editForm.retailer);
+    markProdIfChanged("purchasePrice", editingProduct.purchasePrice, Number(editForm.purchasePrice) || 0);
+    markProdIfChanged("currency", editingProduct.currency, editForm.currency || "INR");
+    markProdIfChanged("invoiceNumber", editingProduct.invoiceNumber, editForm.invoiceNumber);
 
     const updatedProductInput: ProductItem = {
       ...editingProduct,
@@ -359,7 +457,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       invoiceNumber: editForm.invoiceNumber,
       documentIds: mergedDocIds,
       ...(warrantyToSave ? { warrantyId: warrantyToSave.id } : {}),
-      updatedAt: new Date().toISOString(),
+      entrySource:
+        editingProduct.entrySource === "document_scan"
+          ? "mixed"
+          : editingProduct.entrySource || "manual",
+      fieldProvenance: updatedProdProv,
+      updatedAt: nowIso,
     };
 
     try {
@@ -883,17 +986,69 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             {/* Tab 2: Warranty Terms */}
             {activeDetailTab === "warranty" && (() => {
               const selectedWarr = getWarranty(selectedProduct.id, selectedProduct.warrantyId);
-              const linkedDoc = selectedWarr?.policyDocumentId
-                ? documents.find((d) => d.id === selectedWarr.policyDocumentId)
+              const productDocs = getProductDocuments(selectedProduct.id);
+              const policyRefId = selectedWarr?.policyDocumentId;
+              const linkedPolicyDoc = policyRefId
+                ? productDocs.find((d) => d.id === policyRefId && isPolicyDocumentType(d.documentType))
+                : productDocs.find((d) => isPolicyDocumentType(d.documentType));
+              const sourceDoc = selectedWarr?.sourceDocumentId
+                ? productDocs.find((d) => d.id === selectedWarr.sourceDocumentId)
+                : policyRefId
+                ? productDocs.find((d) => d.id === policyRefId)
                 : undefined;
+
+              const attachedPolicyNames = deduplicateDocumentNames([
+                linkedPolicyDoc?.fileName,
+                selectedWarr?.hasPolicyDocument || linkedPolicyDoc
+                  ? selectedWarr?.warrantyDocumentRef
+                  : null,
+              ]).filter((name) => {
+                // Never display an attached invoice filename inside attached warranty policy references
+                const matchingPurchase = productDocs.find(
+                  (d) => d.fileName.toLowerCase() === name.toLowerCase() && isProofOfPurchaseType(d.documentType)
+                );
+                return !matchingPurchase;
+              });
+
+              const hasAttachedPolicyDoc = Boolean(
+                linkedPolicyDoc || attachedPolicyNames.length > 0 || selectedWarr?.hasPolicyDocument
+              );
+              const isInvoiceSourced =
+                !hasAttachedPolicyDoc &&
+                (selectedWarr?.verificationStatus === "extracted_from_invoice" ||
+                  isProofOfPurchaseType(sourceDoc?.documentType || selectedWarr?.sourceDocumentType));
+              const isManualUnverified = !hasAttachedPolicyDoc && !isInvoiceSourced;
+
+              const sourcePurchaseNames = deduplicateDocumentNames([
+                sourceDoc && isProofOfPurchaseType(sourceDoc.documentType) ? sourceDoc.fileName : null,
+                !hasAttachedPolicyDoc && isInvoiceSourced ? selectedWarr?.sourceDocumentName : null,
+                ...productDocs
+                  .filter((d) => isProofOfPurchaseType(d.documentType))
+                  .map((d) => d.fileName),
+              ]);
 
               return (
                 <div className="space-y-4">
                   {selectedWarr ? (
                     <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200 text-xs space-y-3">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="font-bold text-blue-950 text-sm">
-                          {selectedWarr.provider ? `${selectedWarr.provider} Warranty` : "Linked Warranty Record"}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="font-bold text-blue-950 text-sm">
+                            {selectedWarr.provider ? `${selectedWarr.provider} Warranty` : "Linked Warranty Record"}
+                          </div>
+                          {hasAttachedPolicyDoc ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              Policy Document Attached
+                            </span>
+                          ) : isInvoiceSourced ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200">
+                              Extracted from Proof of Purchase (No Policy Doc)
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                              Manual Entry — Unverified
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-blue-100 text-blue-800">
@@ -934,22 +1089,27 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           </span>
                         </div>
                         <div className="sm:col-span-2">
-                          <strong>Parts Coverage:</strong> {selectedWarr.partsCoverage || "Not specified"}
+                          <strong>Parts Coverage:</strong> {selectedWarr.partsCoverage || "Unavailable (no policy terms stored)"}
                         </div>
                         <div className="sm:col-span-2">
-                          <strong>Labour Coverage:</strong> {selectedWarr.labourCoverage || "Not specified"}
+                          <strong>Labour Coverage:</strong> {selectedWarr.labourCoverage || "Unavailable (no policy terms stored)"}
                         </div>
                         <div className="sm:col-span-2">
-                          <strong>Warranty Document Reference:</strong>{" "}
+                          <strong>Attached Warranty Policy Document:</strong>{" "}
                           <span className="font-mono text-slate-800">
-                            {[
-                              linkedDoc ? linkedDoc.fileName : null,
-                              selectedWarr.warrantyDocumentRef || null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ") || "Not linked"}
+                            {attachedPolicyNames.length > 0
+                              ? attachedPolicyNames.join(", ")
+                              : "None attached"}
                           </span>
                         </div>
+                        {sourcePurchaseNames.length > 0 && (
+                          <div className="sm:col-span-2">
+                            <strong>Proof of Purchase Reference:</strong>{" "}
+                            <span className="font-mono text-slate-700">
+                              {sourcePurchaseNames.join(", ")} (Proof of Purchase — not a full warranty policy)
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="pt-2 border-t border-blue-200">
@@ -957,13 +1117,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           <div className="font-semibold text-rose-800">Key Exclusion Clauses:</div>
                           {(selectedWarr.exclusions?.length || 0) === 0 && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                              NOT FOUND
+                              {hasAttachedPolicyDoc ? "NONE LISTED" : "POLICY UNAVAILABLE"}
                             </span>
                           )}
                         </div>
                         {(selectedWarr.exclusions?.length || 0) === 0 ? (
                           <p className="text-xs text-slate-500 italic">
-                            No exclusions identified in the saved warranty document.
+                            {hasAttachedPolicyDoc
+                              ? "No exclusions identified in the attached warranty document."
+                              : "Exclusions cannot be confirmed as absent because no official warranty policy document is attached."}
                           </p>
                         ) : (
                           <ul className="list-disc pl-4 space-y-0.5 text-slate-600 text-xs">
@@ -973,6 +1135,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           </ul>
                         )}
                       </div>
+
+                      {isManualUnverified && (
+                        <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900">
+                          <strong>Source Note:</strong> These warranty terms were entered manually without an uploaded warranty policy document. Attach a warranty card or booklet to verify full coverage and exclusions.
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300 space-y-3">
@@ -1018,10 +1186,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           onChange={(e) => setDocType(e.target.value as any)}
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
                         >
-                          <option value="receipt">Sales Receipt</option>
-                          <option value="invoice">Formal Tax Invoice</option>
+                          <option value="receipt">Sales Receipt (Proof of Purchase)</option>
+                          <option value="invoice">Tax Invoice (Proof of Purchase)</option>
                           <option value="warranty_card">Warranty Card / Certificate</option>
-                          <option value="service_record">Service / Repair Invoice</option>
+                          <option value="warranty_booklet">Warranty Policy Booklet</option>
+                          <option value="service_record">Service / Repair Report</option>
                           <option value="extended_contract">Extended Protection Contract</option>
                         </select>
                       </div>
@@ -1090,7 +1259,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           </div>
                         </div>
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
-                          {doc.documentType}
+                          {getDocumentRoleLabel(doc.documentType)}
                         </span>
                       </div>
                     ))
@@ -1527,18 +1696,20 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Linked Warranty Document</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Attached Warranty Policy Document</label>
                     <select
                       value={editForm.policyDocumentId}
                       onChange={(e) => setEditForm({ ...editForm, policyDocumentId: e.target.value })}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 bg-white focus:outline-blue-600"
                     >
-                      <option value="">None selected</option>
-                      {getProductDocuments(editingProduct.id).map((docItem) => (
-                        <option key={docItem.id} value={docItem.id}>
-                          {docItem.fileName} ({docItem.documentType})
-                        </option>
-                      ))}
+                      <option value="">None attached (manual / invoice only)</option>
+                      {getProductDocuments(editingProduct.id)
+                        .filter((docItem) => isPolicyDocumentType(docItem.documentType))
+                        .map((docItem) => (
+                          <option key={docItem.id} value={docItem.id}>
+                            {docItem.fileName} ({getDocumentRoleLabel(docItem.documentType)})
+                          </option>
+                        ))}
                     </select>
                   </div>
 

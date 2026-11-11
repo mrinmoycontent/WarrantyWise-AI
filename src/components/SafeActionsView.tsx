@@ -13,13 +13,34 @@ import {
   ArrowRight,
   ShieldCheck,
 } from "lucide-react";
+import { buildProductSafetySummary } from "../utils/claimSafety.ts";
 import type { SafeRecommendedAction } from "../types/warranty.ts";
 
 interface SafeActionsViewProps {
   actions: SafeRecommendedAction[];
+  productCategory?: string;
+  productName?: string;
+  reportedProblem?: string;
+  symptoms?: string[];
+  physicalDamage?: string;
 }
 
-export const SafeActionsView: React.FC<SafeActionsViewProps> = ({ actions }) => {
+export const SafeActionsView: React.FC<SafeActionsViewProps> = ({
+  actions,
+  productCategory,
+  productName,
+  reportedProblem,
+  symptoms,
+  physicalDamage,
+}) => {
+  const safety = buildProductSafetySummary({
+    category: productCategory,
+    productName,
+    reportedProblem,
+    symptoms,
+    physicalDamage,
+  });
+
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
       {/* Header */}
@@ -30,32 +51,29 @@ export const SafeActionsView: React.FC<SafeActionsViewProps> = ({ actions }) => 
             <span>Safe & Practical Next Actions</span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Defect-specific steps designed to safeguard your warranty standing and personal safety.
+            Precautions tailored to your product category and reported defect, following provider-approved procedures.
           </p>
         </div>
       </div>
 
-      {/* Safety & RMA Mandates Notice */}
+      {/* Category & Defect-Specific Safety Notice */}
       <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 space-y-2">
         <div className="flex items-center gap-2 font-bold text-amber-900">
           <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>Core Safety & Return Shipping Rules:</span>
+          <span>{safety.categoryLabel} & Dispatch Rules:</span>
         </div>
         <ul className="list-disc pl-5 space-y-1 text-[11px] leading-relaxed text-amber-900/90">
-          <li>
-            <strong>No Unsafe Disassembly:</strong> Never open appliance casings, bypass safety cutoffs, or attempt high-voltage circuit testing. Unauthorized repairs void manufacturer coverage and risk electrical injury.
-          </li>
-          <li>
-            <strong>No Return Shipping Before Authorization:</strong> Never ship defective units back until the manufacturer or retailer explicitly provides an official Return Merchandise Authorization (RMA) number or prepaid shipping label. Unsolicited shipments risk rejection or warehouse loss.
-          </li>
+          <li>{safety.handlingBullet}</li>
+          {safety.defectBullet && <li>{safety.defectBullet}</li>}
+          <li>{safety.returnBullet}</li>
         </ul>
       </div>
 
       {/* Actions List */}
       <div className="space-y-3">
-        {actions.map((act) => (
+        {actions.map((act, idx) => (
           <div
-            key={act.step}
+            key={`${act.step}-${idx}`}
             className="p-4 rounded-xl border border-slate-200 hover:border-slate-300 transition-all bg-slate-50/40 space-y-3 text-xs"
           >
             <div className="flex items-start justify-between gap-3">

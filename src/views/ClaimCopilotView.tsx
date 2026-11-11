@@ -33,6 +33,8 @@ import { FinalAssessmentCard } from "../components/FinalAssessmentCard.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { formatProductDisplayName } from "../utils/productFormat.ts";
+import { classifySupportingDocuments, isPolicyDocumentType } from "../utils/documentClassification.ts";
+import { buildPolicyTermsExcerpt, hasExtractedWarrantyInfo } from "../utils/warrantyExtraction.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -165,7 +167,34 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
       (activeProduct?.warrantyId && w.id === activeProduct.warrantyId) ||
       w.productId === activeProductId
   );
-  const activeDocuments = documents.filter((d) => d.productId === activeProductId);
+  const activeDocumentsRaw = documents.filter((d) => d.productId === activeProductId);
+  const classifiedActiveDocs = classifySupportingDocuments(
+    activeDocumentsRaw.map((d) => {
+      const hasDocWarranty = Boolean(d.extractionResult && hasExtractedWarrantyInfo(d.extractionResult.warranty));
+      let excerpt: string | undefined;
+      if (d.extractionResult && isPolicyDocumentType(d.documentType)) {
+        excerpt = buildPolicyTermsExcerpt(d.extractionResult);
+      } else if (hasDocWarranty && d.extractionResult) {
+        const w = d.extractionResult.warranty;
+        excerpt = [
+          w.provider ? `Provider: ${w.provider}` : "",
+          Number(w.duration_months) > 0 ? `Duration: ${w.duration_months} months` : "",
+          w.start_date ? `Start Date: ${w.start_date}` : "",
+          w.end_date ? `Expiry Date: ${w.end_date}` : "",
+          w.parts_coverage ? `Parts Coverage: ${w.parts_coverage}` : "",
+          w.labour_coverage ? `Labour Coverage: ${w.labour_coverage}` : "",
+        ]
+          .filter(Boolean)
+          .join(" | ");
+      }
+      return {
+        id: d.id,
+        fileName: d.fileName,
+        documentType: d.documentType,
+        extractedWarrantyExcerpt: excerpt,
+      };
+    })
+  );
   const activeServiceHistory = serviceHistory.filter((s) => s.productId === activeProductId);
 
   const handleSelectProductChange = (newProductId: string) => {
@@ -224,7 +253,13 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
         symptoms: selectedSymptoms,
         previousRepairs,
         physicalDamage,
-        supportingDocuments: activeDocuments.map((d) => `${d.fileName} (${d.documentType})`),
+        supportingDocuments: classifiedActiveDocs.map((d) => `${d.fileName} (${d.documentType})`),
+        supportingDocumentRecords: classifiedActiveDocs.map((d) => ({
+          id: d.id,
+          fileName: d.fileName,
+          documentType: d.documentType,
+          extractedWarrantyExcerpt: d.extractedWarrantyExcerpt,
+        })),
         serviceHistory: activeServiceHistory,
       });
 
@@ -240,15 +275,15 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
       const evidenceConfidence = evaluateClaimEvidenceConfidence(result.final_assessment);
       const displayProductName = formatProductDisplayName(activeProduct.brand, activeProduct.name);
 
-      // Initial chat greeting emphasizing evidence rigor
+      // Initial chat greeting emphasizing evidence rigor and product-specific safety
       setChatMessages([
         {
           role: "assistant",
           content: `I've analyzed your ${displayProductName} using the 5-point Claim Adjudication framework.
 - **Standing**: ${result.claim_status.replace("_", " ").toUpperCase()} (${evidenceConfidence.label} — ${evidenceConfidence.explanation})
-- **Policy Evidence**: Cited clauses reference verified uploaded warranty document pages; unverified items stay in Unknown Information.
+- **Policy Evidence**: Cited clauses come strictly from uploaded warranty policy text when supplied; purchase invoices, manual entries, and unverified facts remain cleanly separated.
 - **Coverage Tiers**: Confirmed coverage, potential coverage, potential exclusions (never treated as automatic rejection), and unknown information are separated.
-- **Safety**: Safe actions exclude opening appliances and advise waiting for written provider authorization before shipping.
+- **Safety**: Precautions are tailored to your product category and reported defect, advising provider-approved steps and written return instructions before dispatch.
 
 Review and approve the editable letter before external use. Warranty decisions remain solely with the provider.`,
         },
@@ -426,7 +461,7 @@ Review and approve the editable letter before external use. Warranty decisions r
           <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 flex items-center gap-1">
             <ShieldAlert className="w-3.5 h-3.5" /> 4. Safe Next Steps
           </div>
-          <div className="text-[11px] text-slate-600">No unsafe opening; no return shipping before RMA.</div>
+          <div className="text-[11px] text-slate-600">Product-specific precautions & written return instructions first.</div>
         </div>
         <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1 col-span-2 sm:col-span-1">
           <div className="text-[10px] font-bold uppercase tracking-wider text-purple-700 flex items-center gap-1">
@@ -532,12 +567,20 @@ Review and approve the editable letter before external use. Warranty decisions r
                 <span>
                   Warranty:{" "}
                   <span className="font-semibold text-slate-800">
-                    {activeWarranty?.provider || "Pending / Not attached"}
+                    {activeWarranty
+                      ? `${activeWarranty.provider || "Recorded"}${
+                          activeWarranty.verificationStatus === "manual_unverified"
+                            ? " (Manual — Unverified)"
+                            : activeWarranty.verificationStatus === "extracted_from_invoice" || !activeWarranty.hasPolicyDocument && !activeWarranty.policyTermsExcerpt
+                            ? " (No Policy Doc)"
+                            : ""
+                        }`
+                      : "Pending / Not attached"}
                   </span>
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>
-                  Docs: <span className="font-semibold text-slate-800">{activeDocuments.length}</span>
+                  Docs: <span className="font-semibold text-slate-800">{classifiedActiveDocs.length}</span>
                 </span>
               </div>
             )}
@@ -683,7 +726,14 @@ Review and approve the editable letter before external use. Warranty decisions r
                   Separated Coverage Adjudication
                 </h3>
               </div>
-              <SeparatedCoverageView coverageAssessment={analysis.coverage_assessment} />
+              <SeparatedCoverageView
+                coverageAssessment={analysis.coverage_assessment}
+                hasPolicyDocument={Boolean(
+                  activeWarranty?.hasPolicyDocument ||
+                    activeWarranty?.policyTermsExcerpt ||
+                    classifiedActiveDocs.some((d) => d.role === "warranty_policy")
+                )}
+              />
             </div>
           )}
 
@@ -710,7 +760,14 @@ Review and approve the editable letter before external use. Warranty decisions r
                 Safety & RMA Next Actions
               </h3>
             </div>
-            <SafeActionsView actions={analysis.recommended_actions} />
+            <SafeActionsView
+              actions={analysis.recommended_actions}
+              productCategory={activeProduct?.category}
+              productName={activeProduct?.name}
+              reportedProblem={reportedProblem}
+              symptoms={selectedSymptoms}
+              physicalDamage={physicalDamage}
+            />
           </div>
 
           {/* SECTION 1: VERIFIED POLICY CITATIONS INVENTORY */}

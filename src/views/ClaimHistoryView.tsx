@@ -417,7 +417,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {activeModalTab === "actions" && (
               <div className="space-y-4">
                 {selectedClaim.copilotAnalysis?.recommended_actions ? (
-                  <SafeActionsView actions={selectedClaim.copilotAnalysis.recommended_actions} />
+                  <SafeActionsView
+                    actions={selectedClaim.copilotAnalysis.recommended_actions}
+                    productCategory={getProduct(selectedClaim.productId)?.category}
+                    productName={getProduct(selectedClaim.productId)?.name}
+                    reportedProblem={selectedClaim.reportedProblem}
+                    symptoms={selectedClaim.symptoms}
+                    physicalDamage={selectedClaim.physicalDamage}
+                  />
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
                     No safe actions stored for this record.

@@ -6,6 +6,7 @@
 import { auth } from "./firebase.ts";
 import type {
   DocumentExtractionResult,
+  DocumentType,
   ClaimCopilotAnalysis,
   ProductItem,
   WarrantyRecord,
@@ -170,6 +171,13 @@ export async function extractDocumentApi(
   );
 }
 
+export interface ClaimSupportingDocumentPayload {
+  id?: string;
+  fileName: string;
+  documentType: DocumentType;
+  extractedWarrantyExcerpt?: string;
+}
+
 export interface ClaimCopilotPayload {
   product: ProductItem;
   warranty?: WarrantyRecord;
@@ -179,6 +187,7 @@ export interface ClaimCopilotPayload {
   previousRepairs?: string;
   physicalDamage?: string;
   supportingDocuments?: string[];
+  supportingDocumentRecords?: ClaimSupportingDocumentPayload[];
   conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
   serviceHistory?: ServiceRecord[];
 }

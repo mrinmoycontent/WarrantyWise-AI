@@ -19,10 +19,12 @@ import type { SeparatedCoverageAssessment } from "../types/warranty.ts";
 
 interface SeparatedCoverageViewProps {
   coverageAssessment: SeparatedCoverageAssessment;
+  hasPolicyDocument?: boolean;
 }
 
 export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
   coverageAssessment,
+  hasPolicyDocument,
 }) => {
   const [activeTab, setActiveTab] = useState<
     "all" | "confirmed" | "potential" | "exclusions" | "unknown"
@@ -34,6 +36,15 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
     potential_exclusions = [],
     unknown_information = [],
   } = coverageAssessment || {};
+
+  const policyUnavailable =
+    hasPolicyDocument === false ||
+    (hasPolicyDocument === undefined &&
+      unknown_information.some((u) =>
+        /\b(no official warranty policy|policy text has not been supplied|policy document has not been supplied|policy unavailable)\b/i.test(
+          `${u.item} ${u.impact_on_coverage}`
+        )
+      ));
 
   const totalConfirmed = confirmed_coverage.length;
   const totalPotential = potential_coverage.length;
@@ -277,7 +288,9 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
 
             {potential_exclusions.length === 0 ? (
               <p className="text-xs text-slate-500 italic py-2">
-                No active exclusion hazards identified for this defect.
+                {policyUnavailable
+                  ? "Exclusions cannot be confirmed as absent because no official warranty policy document has been supplied."
+                  : "No applicable exclusion clauses were matched in the supplied warranty document."}
               </p>
             ) : (
               <div className="space-y-3">

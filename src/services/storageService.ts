@@ -444,6 +444,7 @@ function normalizeProductForSave(product: ProductItem): ProductItem {
     userId: isDemoModeActive() ? "usr_demo_presentation" : currentUserId,
     name: (product.name || "Untitled Product").trim().slice(0, 200),
     brand: (product.brand || "").trim().slice(0, 100),
+    documentIds: Array.from(new Set((product.documentIds || []).filter(Boolean))),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -1336,6 +1337,23 @@ export async function saveProductAsync(product: ProductItem): Promise<void> {
   notifyListeners();
 }
 
+async function cleanupDuplicateWarrantiesForProduct(
+  productId: string,
+  keepWarrantyId: string
+): Promise<void> {
+  if (!productId) return;
+  const duplicateWarrantyIds = getWarranties()
+    .filter((w) => w.productId === productId && w.id !== keepWarrantyId)
+    .map((w) => w.id);
+
+  for (const staleId of duplicateWarrantyIds) {
+    if (!isDemoModeActive() && auth.currentUser) {
+      await deleteSubcollectionDoc("warranties", staleId);
+    }
+    removeLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), staleId);
+  }
+}
+
 export async function saveProductWithWarrantyAsync(
   product: ProductItem,
   warranty: WarrantyRecord | null
@@ -1353,19 +1371,7 @@ export async function saveProductWithWarrantyAsync(
     productId: product.id,
   });
 
-  // Deduplicate any stale warranty records previously attached to this product under a different ID
-  const duplicateWarrantyIds = getWarranties()
-    .filter((w) => w.productId === product.id && w.id !== linkedWarranty.id)
-    .map((w) => w.id);
-
   await saveWarrantyAsync(linkedWarranty);
-
-  for (const staleId of duplicateWarrantyIds) {
-    if (!isDemoModeActive() && auth.currentUser) {
-      await deleteSubcollectionDoc("warranties", staleId);
-    }
-    removeLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), staleId);
-  }
 
   const productWithWarranty: ProductItem = computeProductStatus(
     {
@@ -1483,6 +1489,7 @@ export async function saveWarrantyAsync(warranty: WarrantyRecord): Promise<void>
   const guaranteedWarranty = normalizeWarrantyForSave(warranty);
   await persistSubcollectionDoc("warranties", guaranteedWarranty.id, guaranteedWarranty as unknown as Record<string, unknown>);
   upsertLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), guaranteedWarranty);
+  await cleanupDuplicateWarrantiesForProduct(guaranteedWarranty.productId, guaranteedWarranty.id);
   notifyListeners();
 }
 
@@ -1495,23 +1502,57 @@ export async function saveClaimAsync(claim: ClaimRecord): Promise<void> {
 }
 
 export async function saveDocumentAsync(docData: UploadedDocument): Promise<void> {
-  const guaranteedDoc = normalizeDocumentForSave(docData);
+  const incomingNormalized = normalizeDocumentForSave(docData);
+  const existingDocs = getDocuments();
+
+  // Deduplicate repeated saves/scans of the same file on the same product
+  const existingDuplicate = incomingNormalized.productId
+    ? existingDocs.find(
+        (d) =>
+          d.productId === incomingNormalized.productId &&
+          d.id !== incomingNormalized.id &&
+          d.fileName.trim().toLowerCase() === incomingNormalized.fileName.trim().toLowerCase() &&
+          d.documentType === incomingNormalized.documentType &&
+          (d.fileSize === incomingNormalized.fileSize || incomingNormalized.fileSize === 0)
+      )
+    : undefined;
+
+  const targetDoc: UploadedDocument = existingDuplicate
+    ? stripUndefinedFields({
+        ...existingDuplicate,
+        ...incomingNormalized,
+        id: existingDuplicate.id,
+        storagePath: incomingNormalized.storagePath || existingDuplicate.storagePath,
+        fileDataUrl: incomingNormalized.fileDataUrl || existingDuplicate.fileDataUrl || "",
+        extractionResult: incomingNormalized.extractionResult || existingDuplicate.extractionResult,
+      })
+    : incomingNormalized;
+
   const firestorePayload = stripUndefinedFields({
-    ...guaranteedDoc,
+    ...targetDoc,
     fileDataUrl: "",
   });
-  await persistSubcollectionDoc("documents", guaranteedDoc.id, firestorePayload as unknown as Record<string, unknown>);
-  upsertLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), guaranteedDoc);
+  await persistSubcollectionDoc("documents", targetDoc.id, firestorePayload as unknown as Record<string, unknown>);
+  upsertLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), existingDocs, targetDoc);
 
-  if (guaranteedDoc.productId) {
-    const product = getProducts().find((p) => p.id === guaranteedDoc.productId);
-    if (product && !product.documentIds.includes(guaranteedDoc.id)) {
-      const updatedProd: ProductItem = normalizeProductForSave({
-        ...product,
-        documentIds: [...product.documentIds, guaranteedDoc.id],
-      });
-      await persistSubcollectionDoc("products", updatedProd.id, updatedProd as unknown as Record<string, unknown>);
-      saveProductLocally(updatedProd);
+  if (targetDoc.productId) {
+    const product = getProducts().find((p) => p.id === targetDoc.productId);
+    if (product) {
+      const cleanedIds = product.documentIds.filter(
+        (id) => !existingDuplicate || id !== incomingNormalized.id
+      );
+      const nextDocIds = Array.from(new Set([...cleanedIds, targetDoc.id]));
+      const changed =
+        nextDocIds.length !== product.documentIds.length ||
+        nextDocIds.some((id, idx) => product.documentIds[idx] !== id);
+      if (changed) {
+        const updatedProd: ProductItem = normalizeProductForSave({
+          ...product,
+          documentIds: nextDocIds,
+        });
+        await persistSubcollectionDoc("products", updatedProd.id, updatedProd as unknown as Record<string, unknown>);
+        saveProductLocally(updatedProd);
+      }
     }
   }
 

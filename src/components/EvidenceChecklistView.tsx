@@ -98,7 +98,10 @@ export const EvidenceChecklistView: React.FC<EvidenceChecklistViewProps> = ({
             {countByStatus.missing_and_required} Required
           </span>
           <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">
-            {countByStatus.recommended} Rec
+            {countByStatus.recommended} Recommended
+          </span>
+          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
+            {countByStatus.not_applicable} N/A
           </span>
         </div>
       </div>

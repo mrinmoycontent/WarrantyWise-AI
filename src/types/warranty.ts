@@ -95,6 +95,29 @@ export type WarrantyStatus =
   | 'unregistered'
   | 'disputed';
 
+export type FieldSourceOrigin =
+  | 'extracted_invoice'
+  | 'extracted_receipt'
+  | 'extracted_warranty_document'
+  | 'extracted_service_record'
+  | 'manual_entry'
+  | 'edited_by_user';
+
+export type FieldVerificationState =
+  | 'document_verified'
+  | 'user_unverified'
+  | 'unverified'
+  | 'missing';
+
+export interface FieldProvenanceEntry {
+  source: FieldSourceOrigin;
+  verificationStatus: FieldVerificationState;
+  documentId?: string;
+  documentName?: string;
+  documentType?: DocumentType;
+  updatedAt?: string;
+}
+
 export interface ProductItem {
   id: string;
   userId: string;
@@ -114,6 +137,8 @@ export interface ProductItem {
   status: WarrantyStatus;
   warrantyId?: string;
   documentIds: string[];
+  entrySource?: 'manual' | 'document_scan' | 'mixed';
+  fieldProvenance?: Record<string, FieldProvenanceEntry>;
 }
 
 export interface ExtendedWarrantyDetails {
@@ -152,6 +177,13 @@ export interface WarrantyRecord {
   policyTermsExcerpt?: string;
   policyDocumentId?: string;
   warrantyDocumentRef?: string;
+  sourceDocumentId?: string;
+  sourceDocumentName?: string;
+  sourceDocumentType?: DocumentType;
+  hasPolicyDocument?: boolean;
+  verificationStatus?: 'verified_policy' | 'extracted_from_invoice' | 'manual_unverified';
+  entrySource?: 'manual' | 'document_scan' | 'mixed';
+  fieldProvenance?: Record<string, FieldProvenanceEntry>;
   createdAt: string;
   updatedAt: string;
 }

@@ -322,6 +322,7 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
       previousRepairs,
       physicalDamage,
       supportingDocuments,
+      supportingDocumentRecords,
       conversationHistory,
       serviceHistory,
     } = req.body || {};
@@ -344,6 +345,7 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
       previousRepairs,
       physicalDamage,
       supportingDocuments,
+      supportingDocumentRecords,
       conversationHistory,
       serviceHistory,
     });
