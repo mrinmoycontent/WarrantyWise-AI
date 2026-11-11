@@ -181,7 +181,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   <div className="flex items-center gap-3 mb-1.5 flex-wrap">
                     <StatusBadge status={claim.status} size="sm" />
                     <span className="text-xs font-bold text-slate-900 truncate">
-                      {prod?.name || "Product"}
+                      {prod?.name || "Removed product (historical record)"}
                     </span>
                     <span className="text-[11px] text-slate-400 font-mono">
                       Reported: {claim.problemDate}
@@ -247,7 +247,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   {selectedClaim.title}
                 </h2>
                 <div className="text-xs text-slate-500">
-                  Target Product: {getProduct(selectedClaim.productId)?.name} · Manifested: {selectedClaim.problemDate}
+                  Target Product: {getProduct(selectedClaim.productId)?.name || "Removed product (historical record)"} · Manifested: {selectedClaim.problemDate}
                 </div>
               </div>
               <button

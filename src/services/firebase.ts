@@ -56,7 +56,24 @@ export function handleFirestoreError(
     ? String((error as { code?: unknown }).code || "unknown")
     : "unknown";
   console.error("WarrantyWise data operation failed.", { operationType, code });
-  throw new Error("We couldn't complete that data action. Please check your connection and try again.");
+
+  if (code === "permission-denied" || code.includes("permission-denied")) {
+    throw new Error(
+      `Permission denied (${operationType}): ensure you are signed in to the account that owns this record.`
+    );
+  }
+  if (code === "unavailable" || code === "failed-precondition" || code === "deadline-exceeded") {
+    throw new Error(
+      `Cloud database error (${code}): service temporarily unreachable. Your records remain unchanged.`
+    );
+  }
+  if (code === "unauthenticated") {
+    throw new Error("Your sign-in session expired. Sign in again and retry.");
+  }
+  if (error instanceof Error && !error.message.includes("users/") && !error.message.includes("project-")) {
+    throw new Error(`Cloud ${operationType} failed (${code}): ${error.message}`);
+  }
+  throw new Error(`Cloud ${operationType} failed (${code}). Please check your connection and try again.`);
 }
 
 // MANDATORY: Validate connection on boot

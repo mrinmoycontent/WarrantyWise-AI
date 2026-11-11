@@ -118,5 +118,15 @@ export async function uploadDocumentToStorage(
 
 export async function deleteDocumentFromStorage(storagePath: string): Promise<void> {
   if (!storagePath) return;
-  await deleteObject(ref(storage, storagePath));
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch (err: unknown) {
+    const code = typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code || "")
+      : "";
+    if (code === "storage/object-not-found") {
+      return;
+    }
+    throw err;
+  }
 }

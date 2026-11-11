@@ -104,7 +104,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Action Required: {expiringSoon} Warranty Expiring Soon
               </div>
               <div className="text-xs text-amber-700 mt-0.5">
-                {urgentProducts.map((p) => p.name).join(", ")} will lapse within 45 days. Inspect for hardware defects now.
+                {urgentProducts.map((p) => p.name).join(", ")} will lapse within {user.expiryAlertThresholdDays || 30} days. Inspect for hardware defects now.
               </div>
             </div>
           </div>
@@ -138,7 +138,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <StatCard
           label="Expiring Soon"
           value={expiringSoon}
-          subtext="Within next 45 days"
+          subtext={`Within next ${user.expiryAlertThresholdDays || 30} days`}
           icon={Clock}
           variant="warning"
           onClick={() => onNavigate("warranty-intelligence")}
@@ -208,7 +208,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-xs">
               {products.slice(0, 5).map((product) => {
-                const warranty = warranties.find((w) => w.productId === product.id);
+                const warranty = warranties.find(
+                  (w) =>
+                    (product.warrantyId && w.id === product.warrantyId) ||
+                    w.productId === product.id
+                );
                 return (
                   <div
                     key={product.id}
@@ -299,12 +303,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   return (
                     <div
                       key={claim.id}
-                      onClick={() => onNavigate("claim-copilot")}
+                      onClick={() => {
+                        if (prod) {
+                          onSelectProduct(prod);
+                          onNavigate("claim-copilot");
+                        } else {
+                          onNavigate("claim-history");
+                        }
+                      }}
                       className="p-3 rounded-lg border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/30 transition-all cursor-pointer"
                     >
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="font-bold text-slate-800 truncate max-w-[150px]">
-                          {prod?.name || "Product"}
+                          {prod?.name || "Removed product (historical)"}
                         </span>
                         <StatusBadge status={claim.status} size="sm" />
                       </div>

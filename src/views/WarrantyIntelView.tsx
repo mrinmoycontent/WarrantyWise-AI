@@ -53,13 +53,26 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
   }, [products, selectedProductId]);
 
   const product = products.find((p) => p.id === selectedProductId);
-  const warranty = warranties.find((w) => w.productId === selectedProductId);
+  const warranty = warranties.find(
+    (w) =>
+      (product?.warrantyId && w.id === product.warrantyId) ||
+      w.productId === selectedProductId
+  );
 
   const calculateDaysRemaining = (endDateStr?: string) => {
-    if (!endDateStr) return null;
-    const end = new Date(endDateStr).getTime();
-    const now = new Date().getTime();
-    return Math.ceil((end - now) / (1000 * 60 * 60 * 24));
+    if (!endDateStr || !endDateStr.trim()) return null;
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(endDateStr.trim());
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    let endUtc: number;
+    if (ymd) {
+      endUtc = Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    } else {
+      const parsed = new Date(endDateStr);
+      if (Number.isNaN(parsed.getTime())) return null;
+      endUtc = Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+    }
+    return Math.round((endUtc - todayUtc) / (1000 * 60 * 60 * 24));
   };
 
   const daysRemaining = calculateDaysRemaining(warranty?.endDate);

@@ -27,20 +27,16 @@ import {
   DollarSign,
   Tag,
   ArrowRight,
+  Loader2,
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import {
-  deleteProduct,
-  saveProduct,
-  saveWarranty,
-  saveDocument,
-  saveServiceRecord,
   deleteProductAsync,
-  saveProductAsync,
-  saveWarrantyAsync,
+  saveProductWithWarrantyAsync,
   saveDocumentAsync,
   saveServiceRecordAsync,
   isDemoModeActive,
+  getActiveUserId,
 } from "../services/storageService.ts";
 import { uploadDocumentToStorage } from "../services/storageUploadService.ts";
 import { CurrencySelect } from "../components/CurrencySelect.tsx";
@@ -76,13 +72,23 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const selectedProduct = selectedProductId
+    ? products.find((p) => p.id === selectedProductId) || null
+    : null;
+  const setSelectedProduct = (p: ProductItem | null) => {
+    setSelectedProductId(p ? p.id : null);
+    setEditSuccessBanner(null);
+  };
   const [activeDetailTab, setActiveDetailTab] = useState<
     "specs" | "warranty" | "documents" | "claims" | "service"
   >("specs");
 
   // Edit Product Modal State
-  const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const editingProduct = editingProductId
+    ? products.find((p) => p.id === editingProductId) || null
+    : null;
   const [editForm, setEditForm] = useState({
     name: "",
     brand: "",
@@ -94,12 +100,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     purchasePrice: 0,
     currency: "INR",
     invoiceNumber: "",
-    // Warranty info
+    // Warranty info (never auto-invented)
     provider: "",
+    warrantyType: "manufacturer" as WarrantyRecord["warrantyType"],
+    durationMonths: 0,
     startDate: "",
     endDate: "",
     partsCoverage: "",
     labourCoverage: "",
+    exclusionsText: "",
+    policyDocumentId: "",
+    warrantyDocumentRef: "",
   });
 
   // Additional Document Upload State
@@ -116,6 +127,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [editSuccessBanner, setEditSuccessBanner] = useState<string | null>(null);
+
+  // Authoritative Delete Confirmation Modal State
+  const [pendingDeleteProduct, setPendingDeleteProduct] = useState<ProductItem | null>(null);
+  const [removeDocsOnDelete, setRemoveDocsOnDelete] = useState(false);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Add Service Record State
   const [isAddingService, setIsAddingService] = useState(false);
@@ -142,22 +160,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     return matchesSearch && matchesStatus;
   });
 
-  const handleDelete = async (id: string, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (!confirm("Are you sure you want to remove this product and all associated warranty records?")) {
-      return;
+  const getWarranty = (productId: string, explicitWarrantyId?: string) => {
+    if (explicitWarrantyId) {
+      const exact = warranties.find((w) => w.id === explicitWarrantyId);
+      if (exact) return exact;
     }
-    setActionError(null);
-    try {
-      await deleteProductAsync(id);
-      if (selectedProduct?.id === id) setSelectedProduct(null);
-      if (editingProduct?.id === id) setEditingProduct(null);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not delete product. Please try again.");
-    }
-  };
-
-  const getWarranty = (productId: string) => {
     return warranties.find((w) => w.productId === productId);
   };
 
@@ -173,12 +180,56 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     return services.filter((s) => s.productId === productId);
   };
 
+  const handleRequestDelete = (product: ProductItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (isDeletingProduct) return;
+    setActionError(null);
+    setDeleteError(null);
+    setRemoveDocsOnDelete(false);
+    setPendingDeleteProduct(product);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteProduct || isDeletingProduct) return;
+    const targetId = pendingDeleteProduct.id;
+    setIsDeletingProduct(true);
+    setDeleteError(null);
+    setActionError(null);
+
+    try {
+      await deleteProductAsync(targetId, { removeDocuments: removeDocsOnDelete });
+      if (selectedProductId === targetId) setSelectedProductId(null);
+      if (editingProductId === targetId) setEditingProductId(null);
+      setPendingDeleteProduct(null);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not delete product from cloud database. Your product remains in inventory.";
+      setDeleteError(msg);
+      setActionError(msg);
+    } finally {
+      setIsDeletingProduct(false);
+    }
+  };
+
+  const computeEndDateIfKnown = (start: string, months: number): string => {
+    if (!start || !start.trim() || !months || months <= 0) return "";
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(start.trim());
+    if (!ymd) return "";
+    const dt = new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])));
+    if (Number.isNaN(dt.getTime())) return "";
+    dt.setUTCMonth(dt.getUTCMonth() + Math.floor(months));
+    return dt.toISOString().split("T")[0];
+  };
+
   // Open Edit Modal
   const handleOpenEdit = (p: ProductItem, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const warr = getWarranty(p.id);
+    const warr = getWarranty(p.id, p.warrantyId);
     setEditError(null);
-    setEditingProduct(p);
+    setEditSuccessBanner(null);
+    setEditingProductId(p.id);
     setEditForm({
       name: p.name,
       brand: p.brand,
@@ -191,21 +242,110 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       currency: p.currency,
       invoiceNumber: p.invoiceNumber,
       provider: warr?.provider || "",
+      warrantyType: warr?.warrantyType || "manufacturer",
+      durationMonths: Number(warr?.durationMonths) || 0,
       startDate: warr?.startDate || "",
       endDate: warr?.endDate || "",
       partsCoverage: warr?.partsCoverage || "",
       labourCoverage: warr?.labourCoverage || "",
+      exclusionsText: (warr?.exclusions || []).join("\n"),
+      policyDocumentId: warr?.policyDocumentId || "",
+      warrantyDocumentRef: warr?.warrantyDocumentRef || "",
     });
   };
 
-  // Save Edit
+  // Save Edit + Linked Warranty Record atomically to Firestore
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || isSavingEdit) return;
+    if (!editForm.name.trim()) {
+      setEditError("Product name is required.");
+      return;
+    }
+
     setIsSavingEdit(true);
     setEditError(null);
 
-    const updatedProduct: ProductItem = {
+    const existingWarr = getWarranty(editingProduct.id, editingProduct.warrantyId);
+    const parsedExclusions = editForm.exclusionsText
+      .split(/[\n;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const durationNum = Math.max(0, Number(editForm.durationMonths) || 0);
+
+    const hasWarrantyDetails = Boolean(
+      existingWarr ||
+        editForm.provider.trim() ||
+        durationNum > 0 ||
+        editForm.startDate.trim() ||
+        editForm.endDate.trim() ||
+        editForm.partsCoverage.trim() ||
+        editForm.labourCoverage.trim() ||
+        parsedExclusions.length > 0 ||
+        editForm.policyDocumentId.trim() ||
+        editForm.warrantyDocumentRef.trim()
+    );
+
+    const activeUserId = getActiveUserId();
+    const canonicalWarrantyId =
+      existingWarr?.id ||
+      editingProduct.warrantyId ||
+      `warr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const warrantyToSave: WarrantyRecord | null = hasWarrantyDetails
+      ? {
+          id: canonicalWarrantyId,
+          productId: editingProduct.id,
+          userId:
+            !isDemoModeActive() && activeUserId !== "usr_guest"
+              ? activeUserId
+              : existingWarr?.userId || editingProduct.userId,
+          provider: editForm.provider.trim(),
+          warrantyType: editForm.warrantyType || existingWarr?.warrantyType || "manufacturer",
+          durationMonths: durationNum,
+          startDate: editForm.startDate.trim(),
+          endDate: editForm.endDate.trim(),
+          commencementBasis:
+            editForm.startDate.trim()
+              ? existingWarr?.commencementBasis === "pending_verification"
+                ? "custom"
+                : existingWarr?.commencementBasis || "custom"
+              : existingWarr?.commencementBasis,
+          ...(existingWarr?.extendedWarranty
+            ? { extendedWarranty: existingWarr.extendedWarranty }
+            : {}),
+          partsCoverage: editForm.partsCoverage.trim(),
+          labourCoverage: editForm.labourCoverage.trim(),
+          ...(existingWarr?.specialCoverage
+            ? { specialCoverage: existingWarr.specialCoverage }
+            : {}),
+          exclusions: parsedExclusions,
+          conditions: existingWarr?.conditions || [],
+          claimProcedure: existingWarr?.claimProcedure || "",
+          requiredDocuments: existingWarr?.requiredDocuments || [],
+          serviceContacts: existingWarr?.serviceContacts || {},
+          ...(existingWarr?.policyTermsExcerpt
+            ? { policyTermsExcerpt: existingWarr.policyTermsExcerpt }
+            : {}),
+          ...(editForm.policyDocumentId.trim()
+            ? { policyDocumentId: editForm.policyDocumentId.trim() }
+            : {}),
+          ...(editForm.warrantyDocumentRef.trim()
+            ? { warrantyDocumentRef: editForm.warrantyDocumentRef.trim() }
+            : {}),
+          createdAt: existingWarr?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }
+      : null;
+
+    const mergedDocIds = Array.from(
+      new Set([
+        ...(editingProduct.documentIds || []),
+        ...(editForm.policyDocumentId.trim() ? [editForm.policyDocumentId.trim()] : []),
+      ])
+    );
+
+    const updatedProductInput: ProductItem = {
       ...editingProduct,
       name: editForm.name.trim(),
       brand: editForm.brand.trim(),
@@ -217,33 +357,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       purchasePrice: Number(editForm.purchasePrice) || 0,
       currency: editForm.currency || "INR",
       invoiceNumber: editForm.invoiceNumber,
+      documentIds: mergedDocIds,
+      ...(warrantyToSave ? { warrantyId: warrantyToSave.id } : {}),
       updatedAt: new Date().toISOString(),
     };
 
     try {
-      await saveProductAsync(updatedProduct);
-
-      // Also update warranty if exists
-      const existingWarr = getWarranty(editingProduct.id);
-      if (existingWarr) {
-        const updatedWarr: WarrantyRecord = {
-          ...existingWarr,
-          provider: editForm.provider.trim(),
-          startDate: editForm.startDate,
-          endDate: editForm.endDate,
-          partsCoverage: editForm.partsCoverage,
-          labourCoverage: editForm.labourCoverage,
-          updatedAt: new Date().toISOString(),
-        };
-        await saveWarrantyAsync(updatedWarr);
+      await saveProductWithWarrantyAsync(updatedProductInput, warrantyToSave);
+      setEditingProductId(null);
+      if (selectedProductId === editingProduct.id) {
+        if (warrantyToSave) setActiveDetailTab("warranty");
+        setEditSuccessBanner(
+          warrantyToSave
+            ? "Product details and linked warranty terms saved."
+            : "Product details saved."
+        );
       }
-
-      if (selectedProduct?.id === editingProduct.id) {
-        setSelectedProduct(updatedProduct);
-      }
-      setEditingProduct(null);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : "Could not save changes. Please try again.");
+      setEditError(
+        err instanceof Error
+          ? err.message
+          : "Could not save changes to the cloud database. Please retry."
+      );
     } finally {
       setIsSavingEdit(false);
     }
@@ -493,7 +628,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           ) : (
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
               {filteredProducts.map((p) => {
-                const warr = getWarranty(p.id);
+                const warr = getWarranty(p.id, p.warrantyId);
                 const docs = getProductDocuments(p.id);
                 const pClaims = getProductClaims(p.id);
 
@@ -540,9 +675,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                             <span className="font-mono font-semibold text-slate-900">{warr.endDate}</span>
                           </div>
                         ) : (
-                          <div className="flex justify-between text-purple-700 font-medium">
-                            <span>Status:</span>
-                            <span>Pending Date Verification</span>
+                          <div className="flex justify-between text-slate-500 font-medium">
+                            <span>Warranty End:</span>
+                            <span>
+                              {p.status === "pending_verification" ? "Pending Verification" : "Not specified"}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -563,6 +700,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                       <div className="flex items-center gap-1.5">
                         <button
+                          type="button"
                           onClick={(e) => handleOpenEdit(p, e)}
                           className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
                           title="Edit product information"
@@ -570,6 +708,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectProductForClaim(p);
@@ -580,8 +719,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           Copilot
                         </button>
                         <button
-                          onClick={(e) => handleDelete(p.id, e)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                          type="button"
+                          onClick={(e) => handleRequestDelete(p, e)}
+                          disabled={isDeletingProduct}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer disabled:opacity-40"
                           title="Remove product"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -631,6 +772,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {editSuccessBanner && (
+              <div role="status" className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{editSuccessBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditSuccessBanner(null)}
+                  className="text-emerald-700 hover:text-emerald-950 font-semibold cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {/* Modal Tabs */}
             <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl overflow-x-auto text-xs">
@@ -724,65 +881,115 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             )}
 
             {/* Tab 2: Warranty Terms */}
-            {activeDetailTab === "warranty" && (
-              <div className="space-y-4">
-                {getWarranty(selectedProduct.id) ? (
-                  <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200 text-xs space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="font-bold text-blue-950 text-sm">
-                        {getWarranty(selectedProduct.id)?.provider} Warranty
-                      </div>
-                      <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-blue-100 text-blue-800">
-                        {getWarranty(selectedProduct.id)?.warrantyType}
-                      </span>
-                    </div>
+            {activeDetailTab === "warranty" && (() => {
+              const selectedWarr = getWarranty(selectedProduct.id, selectedProduct.warrantyId);
+              const linkedDoc = selectedWarr?.policyDocumentId
+                ? documents.find((d) => d.id === selectedWarr.policyDocumentId)
+                : undefined;
 
-                    <div className="grid sm:grid-cols-2 gap-3 text-slate-700 pt-1">
-                      <div>
-                        <strong>Commencement Date:</strong>{" "}
-                        <span className="font-mono">{getWarranty(selectedProduct.id)?.startDate || "Pending verification"}</span>
-                      </div>
-                      <div>
-                        <strong>Coverage Expiry Date:</strong>{" "}
-                        <span className="font-mono font-bold text-slate-900">{getWarranty(selectedProduct.id)?.endDate || "Pending verification"}</span>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <strong>Parts Coverage:</strong> {getWarranty(selectedProduct.id)?.partsCoverage || "Not specified"}
-                      </div>
-                      <div className="sm:col-span-2">
-                        <strong>Labor Coverage:</strong> {getWarranty(selectedProduct.id)?.labourCoverage || "Not specified"}
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-blue-200">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="font-semibold text-rose-800">Key Exclusion Clauses:</div>
-                        {(getWarranty(selectedProduct.id)?.exclusions?.length || 0) === 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                            NOT FOUND
+              return (
+                <div className="space-y-4">
+                  {selectedWarr ? (
+                    <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200 text-xs space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="font-bold text-blue-950 text-sm">
+                          {selectedWarr.provider ? `${selectedWarr.provider} Warranty` : "Linked Warranty Record"}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-blue-100 text-blue-800">
+                            {selectedWarr.warrantyType}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(selectedProduct)}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-blue-200 hover:bg-blue-100/50 text-blue-700 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit Warranty</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid sm:grid-cols-2 gap-3 text-slate-700 pt-1">
+                        <div>
+                          <strong>Warranty Provider:</strong>{" "}
+                          <span>{selectedWarr.provider || "Not specified"}</span>
+                        </div>
+                        <div>
+                          <strong>Duration:</strong>{" "}
+                          <span className="font-mono">
+                            {selectedWarr.durationMonths > 0
+                              ? `${selectedWarr.durationMonths} months`
+                              : "Not specified"}
+                          </span>
+                        </div>
+                        <div>
+                          <strong>Start Date:</strong>{" "}
+                          <span className="font-mono">{selectedWarr.startDate || "Not specified"}</span>
+                        </div>
+                        <div>
+                          <strong>Expiry Date:</strong>{" "}
+                          <span className="font-mono font-bold text-slate-900">
+                            {selectedWarr.endDate || "Not specified"}
+                          </span>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <strong>Parts Coverage:</strong> {selectedWarr.partsCoverage || "Not specified"}
+                        </div>
+                        <div className="sm:col-span-2">
+                          <strong>Labour Coverage:</strong> {selectedWarr.labourCoverage || "Not specified"}
+                        </div>
+                        <div className="sm:col-span-2">
+                          <strong>Warranty Document Reference:</strong>{" "}
+                          <span className="font-mono text-slate-800">
+                            {[
+                              linkedDoc ? linkedDoc.fileName : null,
+                              selectedWarr.warrantyDocumentRef || null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "Not linked"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-blue-200">
+                        <div className="flex items-center justify-between mb-1">
+                          <div className="font-semibold text-rose-800">Key Exclusion Clauses:</div>
+                          {(selectedWarr.exclusions?.length || 0) === 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              NOT FOUND
+                            </span>
+                          )}
+                        </div>
+                        {(selectedWarr.exclusions?.length || 0) === 0 ? (
+                          <p className="text-xs text-slate-500 italic">
+                            No exclusions identified in the saved warranty document.
+                          </p>
+                        ) : (
+                          <ul className="list-disc pl-4 space-y-0.5 text-slate-600 text-xs">
+                            {selectedWarr.exclusions.map((ex, i) => (
+                              <li key={i}>{ex}</li>
+                            ))}
+                          </ul>
                         )}
                       </div>
-                      {(getWarranty(selectedProduct.id)?.exclusions?.length || 0) === 0 ? (
-                        <p className="text-xs text-slate-500 italic">
-                          No exclusions identified in the saved warranty document.
-                        </p>
-                      ) : (
-                        <ul className="list-disc pl-4 space-y-0.5 text-slate-600 text-xs">
-                          {getWarranty(selectedProduct.id)?.exclusions.map((ex, i) => (
-                            <li key={i}>{ex}</li>
-                          ))}
-                        </ul>
-                      )}
                     </div>
-                  </div>
-                ) : (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    No warranty record linked. Click "Edit Product" to add warranty details.
-                  </div>
-                )}
-              </div>
-            )}
+                  ) : (
+                    <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300 space-y-3">
+                      <p>No warranty record linked. Click "Edit Product" to add warranty details.</p>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(selectedProduct)}
+                        className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>Add Warranty Details</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Tab 3: Linked Documents & Upload Additional */}
             {activeDetailTab === "documents" && (
@@ -1064,8 +1271,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             {/* Modal Footer Actions */}
             <div className="flex items-center justify-between pt-3 border-t border-slate-200">
               <button
-                onClick={() => handleDelete(selectedProduct.id)}
-                className="px-3 py-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                type="button"
+                onClick={() => handleRequestDelete(selectedProduct)}
+                disabled={isDeletingProduct}
+                className="px-3 py-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete Product</span>
@@ -1109,7 +1318,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
               </div>
               <button
-                onClick={() => setEditingProduct(null)}
+                type="button"
+                onClick={() => setEditingProductId(null)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1221,20 +1431,89 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               </div>
 
               {/* Warranty section in Edit */}
-              <div className="pt-3 border-t border-slate-200">
-                <div className="font-bold text-slate-900 mb-2">Warranty Dates & Protection Terms</div>
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div>
+                  <div className="font-bold text-slate-900">Warranty Dates & Policy Terms</div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Add or update verified warranty terms for this product. Leave any unknown fields blank; missing coverage or exclusions will never be invented.
+                  </p>
+                </div>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Warranty Commencement Date</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Provider</label>
+                    <input
+                      type="text"
+                      value={editForm.provider}
+                      onChange={(e) => setEditForm({ ...editForm, provider: e.target.value })}
+                      placeholder="e.g. Samsung India Electronics"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Type</label>
+                    <select
+                      value={editForm.warrantyType}
+                      onChange={(e) =>
+                        setEditForm({
+                          ...editForm,
+                          warrantyType: e.target.value as WarrantyRecord["warrantyType"],
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 bg-white focus:outline-blue-600"
+                    >
+                      <option value="manufacturer">Manufacturer</option>
+                      <option value="extended">Extended Warranty</option>
+                      <option value="retailer">Retailer</option>
+                      <option value="commercial">Commercial</option>
+                      <option value="seller">Seller</option>
+                      <option value="protection_plan">Protection Plan</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Duration (Months)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editForm.durationMonths || ""}
+                      placeholder="e.g. 12"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const nextMonths = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+                        const derivedEnd =
+                          nextMonths > 0 && editForm.startDate
+                            ? computeEndDateIfKnown(editForm.startDate, nextMonths)
+                            : editForm.endDate;
+                        setEditForm({
+                          ...editForm,
+                          durationMonths: nextMonths,
+                          endDate: derivedEnd || editForm.endDate,
+                        });
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Warranty Start Date</label>
                     <input
                       type="date"
                       value={editForm.startDate}
-                      onChange={(e) => setEditForm({ ...editForm, startDate: e.target.value })}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        const derivedEnd =
+                          editForm.durationMonths > 0 && nextStart
+                            ? computeEndDateIfKnown(nextStart, editForm.durationMonths)
+                            : "";
+                        setEditForm({
+                          ...editForm,
+                          startDate: nextStart,
+                          ...(derivedEnd ? { endDate: derivedEnd } : {}),
+                        });
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900 focus:outline-blue-600"
                     />
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      Only matches purchase date if supported by warranty policy terms.
-                    </div>
                   </div>
 
                   <div>
@@ -1244,6 +1523,70 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       value={editForm.endDate}
                       onChange={(e) => setEditForm({ ...editForm, endDate: e.target.value })}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Linked Warranty Document</label>
+                    <select
+                      value={editForm.policyDocumentId}
+                      onChange={(e) => setEditForm({ ...editForm, policyDocumentId: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 bg-white focus:outline-blue-600"
+                    >
+                      <option value="">None selected</option>
+                      {getProductDocuments(editingProduct.id).map((docItem) => (
+                        <option key={docItem.id} value={docItem.id}>
+                          {docItem.fileName} ({docItem.documentType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Warranty Document Reference (Card / Booklet / Policy ID)
+                    </label>
+                    <input
+                      type="text"
+                      value={editForm.warrantyDocumentRef}
+                      onChange={(e) => setEditForm({ ...editForm, warrantyDocumentRef: e.target.value })}
+                      placeholder="e.g. Samsung Standard 1Y Booklet or policy certificate number"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">Parts Coverage</label>
+                    <input
+                      type="text"
+                      value={editForm.partsCoverage}
+                      onChange={(e) => setEditForm({ ...editForm, partsCoverage: e.target.value })}
+                      placeholder="Leave blank if unspecified"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">Labour Coverage</label>
+                    <input
+                      type="text"
+                      value={editForm.labourCoverage}
+                      onChange={(e) => setEditForm({ ...editForm, labourCoverage: e.target.value })}
+                      placeholder="Leave blank if unspecified"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900 focus:outline-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Exclusions (one per line; leave blank if none documented)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editForm.exclusionsText}
+                      onChange={(e) => setEditForm({ ...editForm, exclusionsText: e.target.value })}
+                      placeholder="Only enter exclusions explicitly stated in the warranty document"
+                      className="w-full p-2.5 rounded-lg border border-slate-300 text-slate-900 focus:outline-blue-600"
                     />
                   </div>
                 </div>
@@ -1259,7 +1602,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setEditingProduct(null)}
+                  onClick={() => setEditingProductId(null)}
                   className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
                 >
                   Cancel
@@ -1267,12 +1610,118 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 <button
                   type="submit"
                   disabled={isSavingEdit}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs rounded-lg shadow-sm cursor-pointer"
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isSavingEdit ? "Saving Changes..." : "Save Changes"}
+                  {isSavingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isSavingEdit ? "Saving Changes..." : "Save Changes"}</span>
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* AUTHORITATIVE DELETE PRODUCT CONFIRMATION MODAL */}
+      {pendingDeleteProduct && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-product-title"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 border border-slate-200">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-200 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 id="delete-product-title" className="text-base font-bold text-slate-900">
+                    Delete Product Record
+                  </h2>
+                  <p className="text-xs text-slate-500">Confirm permanent removal from your inventory</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeletingProduct && setPendingDeleteProduct(null)}
+                disabled={isDeletingProduct}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+                aria-label="Close delete confirmation"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div className="font-bold text-slate-900 text-sm">{pendingDeleteProduct.name}</div>
+              <div className="text-slate-600">
+                {pendingDeleteProduct.brand}
+                {pendingDeleteProduct.model ? ` · ${pendingDeleteProduct.model}` : ""}
+              </div>
+              <div className="text-slate-500 font-mono">
+                S/N: {pendingDeleteProduct.serialNumber || "Not specified"}
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
+              <p>
+                Deleting this product removes it and its linked warranty record from your inventory.{" "}
+                <strong className="text-slate-800">Claim history and service history are preserved</strong> as historical records.
+              </p>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={removeDocsOnDelete}
+                  disabled={isDeletingProduct}
+                  onChange={(e) => setRemoveDocsOnDelete(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded accent-rose-600 shrink-0 cursor-pointer"
+                />
+                <span className="text-xs text-slate-700">
+                  Also remove uploaded document records & cloud files linked to this product (preserved by default).
+                </span>
+              </label>
+            </div>
+
+            {deleteError && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">Deletion did not complete</div>
+                  <div className="mt-0.5">{deleteError}</div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteProduct(null)}
+                disabled={isDeletingProduct}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeletingProduct}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-xl shadow-sm flex items-center gap-1.5 cursor-pointer"
+              >
+                {isDeletingProduct ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deleteError ? "Retry Delete" : "Confirm Delete"}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

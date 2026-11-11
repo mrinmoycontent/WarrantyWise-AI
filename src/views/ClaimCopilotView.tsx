@@ -160,7 +160,11 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   }, [products, activeProductId, selectedProduct?.id]);
 
   const activeProduct = products.find((p) => p.id === activeProductId);
-  const activeWarranty = warranties.find((w) => w.productId === activeProductId);
+  const activeWarranty = warranties.find(
+    (w) =>
+      (activeProduct?.warrantyId && w.id === activeProduct.warrantyId) ||
+      w.productId === activeProductId
+  );
   const activeDocuments = documents.filter((d) => d.productId === activeProductId);
   const activeServiceHistory = serviceHistory.filter((s) => s.productId === activeProductId);
 

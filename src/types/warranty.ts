@@ -150,6 +150,8 @@ export interface WarrantyRecord {
     address?: string;
   };
   policyTermsExcerpt?: string;
+  policyDocumentId?: string;
+  warrantyDocumentRef?: string;
   createdAt: string;
   updatedAt: string;
 }

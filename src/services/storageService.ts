@@ -31,14 +31,18 @@ import {
 } from "./firebase.ts";
 import {
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   getDocs,
+  query,
+  where,
   onSnapshot,
   collection,
   Unsubscribe,
 } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
+import { deleteDocumentFromStorage } from "./storageUploadService.ts";
 
 const STORAGE_KEYS = {
   USER: "warrantywise_user_v2",
@@ -319,48 +323,86 @@ function getKey(prefix: string): string {
 // ==========================================
 // DYNAMIC WARRANTY STATUS CALCULATION
 // ==========================================
+function parseCalendarUtcMs(dateStr?: string | null): number | null {
+  if (!dateStr || !dateStr.trim()) return null;
+  const trimmed = dateStr.trim();
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const check = new Date(ms);
+    if (
+      check.getUTCFullYear() === year &&
+      check.getUTCMonth() === month - 1 &&
+      check.getUTCDate() === day
+    ) {
+      return ms;
+    }
+    return null;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+}
+
+function deriveExpiryFromStartAndDuration(startDate?: string, durationMonths?: number): string | null {
+  if (!startDate || !startDate.trim() || !durationMonths || durationMonths <= 0) return null;
+  const startMs = parseCalendarUtcMs(startDate);
+  if (startMs === null) return null;
+  const dt = new Date(startMs);
+  dt.setUTCMonth(dt.getUTCMonth() + Math.floor(durationMonths));
+  return dt.toISOString().split("T")[0];
+}
+
 export function computeProductStatus(
   product: ProductItem,
-  customWarranties?: WarrantyRecord[]
+  customWarranties?: WarrantyRecord[],
+  customThresholdDays?: number
 ): ProductItem {
   const allWarranties = customWarranties || getWarranties();
-  const warranty = allWarranties.find((w) => w.productId === product.id);
+  const warranty = allWarranties.find(
+    (w) =>
+      (product.warrantyId && w.id === product.warrantyId) ||
+      w.productId === product.id
+  );
 
   if (!warranty) {
     return { ...product, status: "unknown" };
   }
 
-  // If warranty terms explicitly require verification or have no end date
-  if (!warranty.endDate || !warranty.endDate.trim()) {
-    return { ...product, status: "pending_verification" };
-  }
+  const effectiveEndDate =
+    (warranty.endDate && warranty.endDate.trim()) ||
+    deriveExpiryFromStartAndDuration(warranty.startDate, warranty.durationMonths);
 
-  const now = new Date().getTime();
-  const end = new Date(warranty.endDate).getTime();
-
-  if (isNaN(end)) {
+  if (!effectiveEndDate) {
     return { ...product, status: "unknown" };
   }
 
-  // Calculate day difference
-  const diffDays = Math.ceil((end - now) / (1000 * 60 * 60 * 24));
+  const endUtc = parseCalendarUtcMs(effectiveEndDate);
+  if (endUtc === null) {
+    return { ...product, status: "unknown" };
+  }
 
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const thresholdDays =
+    typeof customThresholdDays === "number" && customThresholdDays > 0
+      ? customThresholdDays
+      : getUserProfile().expiryAlertThresholdDays || 30;
+
+  const startUtc = parseCalendarUtcMs(warranty.startDate);
+  if (startUtc !== null && startUtc > todayUtc) {
+    return { ...product, status: "pending_verification" };
+  }
+
+  const diffDays = Math.round((endUtc - todayUtc) / (1000 * 60 * 60 * 24));
   let status: WarrantyStatus = "active";
   if (diffDays < 0) {
     status = "expired";
-  } else if (diffDays <= 45) {
+  } else if (diffDays <= thresholdDays) {
     status = "expiring_soon";
-  } else {
-    if (warranty.startDate) {
-      const start = new Date(warranty.startDate).getTime();
-      if (!isNaN(start) && start > now) {
-        status = "pending_verification";
-      } else {
-        status = "active";
-      }
-    } else {
-      status = "active";
-    }
   }
 
   return { ...product, status };
@@ -466,29 +508,35 @@ export function saveProduct(product: ProductItem): void {
   notifyListeners();
 }
 
-function removeProductAndRelatedLocally(productId: string): void {
+function removeProductLocally(
+  productId: string,
+  options?: { warrantyIds?: string[]; removeDocuments?: boolean }
+): void {
   removeLocalRecord(getKey(STORAGE_KEYS.PRODUCTS_PREFIX), getProducts(), productId);
+
+  const extraWarrantyIds = new Set(options?.warrantyIds || []);
   localStorage.setItem(
     getKey(STORAGE_KEYS.WARRANTIES_PREFIX),
-    JSON.stringify(getWarranties().filter((w) => w.productId !== productId))
+    JSON.stringify(
+      getWarranties().filter(
+        (w) => w.productId !== productId && !extraWarrantyIds.has(w.id)
+      )
+    )
   );
-  localStorage.setItem(
-    getKey(STORAGE_KEYS.CLAIMS_PREFIX),
-    JSON.stringify(getClaims().filter((c) => c.productId !== productId))
-  );
-  localStorage.setItem(
-    getKey(STORAGE_KEYS.DOCUMENTS_PREFIX),
-    JSON.stringify(getDocuments().filter((d) => d.productId !== productId))
-  );
-  localStorage.setItem(
-    getKey(STORAGE_KEYS.SERVICES_PREFIX),
-    JSON.stringify(getServiceHistory().filter((s) => s.productId !== productId))
-  );
+
+  // Claim History and Service History are always preserved as historical records.
+  // Uploaded documents are preserved by default unless the user explicitly opts to remove them.
+  if (options?.removeDocuments) {
+    localStorage.setItem(
+      getKey(STORAGE_KEYS.DOCUMENTS_PREFIX),
+      JSON.stringify(getDocuments().filter((d) => d.productId !== productId))
+    );
+  }
 }
 
 export function deleteProduct(productId: string): void {
   const currentUserId = getActiveUserId();
-  removeProductAndRelatedLocally(productId);
+  removeProductLocally(productId);
 
   if (auth.currentUser && !isDemoModeActive()) {
     const path = `users/${currentUserId}/products/${productId}`;
@@ -1288,25 +1336,146 @@ export async function saveProductAsync(product: ProductItem): Promise<void> {
   notifyListeners();
 }
 
-export async function deleteProductAsync(productId: string): Promise<void> {
+export async function saveProductWithWarrantyAsync(
+  product: ProductItem,
+  warranty: WarrantyRecord | null
+): Promise<{ product: ProductItem; warranty: WarrantyRecord | null }> {
+  if (!warranty) {
+    const cleanProdInput: ProductItem = { ...product };
+    delete cleanProdInput.warrantyId;
+    const computed = computeProductStatus(cleanProdInput, []);
+    await saveProductAsync(computed);
+    return { product: getProducts().find((p) => p.id === computed.id) || computed, warranty: null };
+  }
+
+  const linkedWarranty: WarrantyRecord = normalizeWarrantyForSave({
+    ...warranty,
+    productId: product.id,
+  });
+
+  // Deduplicate any stale warranty records previously attached to this product under a different ID
+  const duplicateWarrantyIds = getWarranties()
+    .filter((w) => w.productId === product.id && w.id !== linkedWarranty.id)
+    .map((w) => w.id);
+
+  await saveWarrantyAsync(linkedWarranty);
+
+  for (const staleId of duplicateWarrantyIds) {
+    if (!isDemoModeActive() && auth.currentUser) {
+      await deleteSubcollectionDoc("warranties", staleId);
+    }
+    removeLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), staleId);
+  }
+
+  const productWithWarranty: ProductItem = computeProductStatus(
+    {
+      ...product,
+      warrantyId: linkedWarranty.id,
+    },
+    [linkedWarranty]
+  );
+
+  await saveProductAsync(productWithWarranty);
+
+  return {
+    product: getProducts().find((p) => p.id === productWithWarranty.id) || productWithWarranty,
+    warranty: getWarranties().find((w) => w.id === linkedWarranty.id) || linkedWarranty,
+  };
+}
+
+export async function deleteProductAsync(
+  productId: string,
+  options?: { removeDocuments?: boolean }
+): Promise<void> {
+  if (!productId || !productId.trim()) {
+    throw new Error("Invalid product identifier.");
+  }
+
+  const localProduct = getProducts().find((p) => p.id === productId);
+  const warrantyIdSet = new Set<string>(
+    getWarranties()
+      .filter((w) => w.productId === productId || (localProduct?.warrantyId && w.id === localProduct.warrantyId))
+      .map((w) => w.id)
+  );
+
   if (!isDemoModeActive()) {
     if (!auth.currentUser) {
       throw new Error("Authentication required. Please sign in with Google to delete your product.");
     }
-    const linkedWarrantyIds = getWarranties().filter((w) => w.productId === productId).map((w) => w.id);
-    const linkedClaimIds = getClaims().filter((c) => c.productId === productId).map((c) => c.id);
-    const linkedDocIds = getDocuments().filter((d) => d.productId === productId).map((d) => d.id);
-    const linkedServiceIds = getServiceHistory().filter((s) => s.productId === productId).map((s) => s.id);
+    const uid = auth.currentUser.uid;
 
+    if (
+      localProduct &&
+      localProduct.userId &&
+      localProduct.userId !== "usr_guest" &&
+      localProduct.userId !== uid
+    ) {
+      throw new Error("Ownership verification failed: you can only delete products in your own account.");
+    }
+
+    // Confirm ownership against Firestore record if present
+    try {
+      const productSnap = await getDoc(doc(db, "users", uid, "products", productId));
+      if (productSnap.exists()) {
+        const cloudOwner = (productSnap.data() as Partial<ProductItem>).userId;
+        if (cloudOwner && cloudOwner !== uid) {
+          throw new Error("Ownership verification failed: you can only delete your own products.");
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Ownership verification failed")) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.GET, `users/${uid}/products/${productId}`);
+    }
+
+    // Gather all cloud warranty documents linked to this product so none become orphaned
+    try {
+      const cloudWarrSnap = await getDocs(
+        query(collection(db, "users", uid, "warranties"), where("productId", "==", productId))
+      );
+      cloudWarrSnap.forEach((d) => warrantyIdSet.add(d.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `users/${uid}/warranties`);
+    }
+
+    // Delete linked warranty documents first, then delete the product document
+    await Promise.all(
+      Array.from(warrantyIdSet).map((wId) => deleteSubcollectionDoc("warranties", wId))
+    );
+
+    // Uploaded document files & metadata are preserved unless explicitly requested for removal
+    if (options?.removeDocuments) {
+      const docMap = new Map<string, UploadedDocument>();
+      getDocuments()
+        .filter((d) => d.productId === productId)
+        .forEach((d) => docMap.set(d.id, d));
+
+      try {
+        const cloudDocsSnap = await getDocs(
+          query(collection(db, "users", uid, "documents"), where("productId", "==", productId))
+        );
+        cloudDocsSnap.forEach((d) => docMap.set(d.id, d.data() as UploadedDocument));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/documents`);
+      }
+
+      for (const docRecord of docMap.values()) {
+        if (docRecord.storagePath) {
+          await deleteDocumentFromStorage(docRecord.storagePath);
+        }
+        await deleteSubcollectionDoc("documents", docRecord.id);
+      }
+    }
+
+    // Claim History and Service History are preserved by default (never deleted)
     await deleteSubcollectionDoc("products", productId);
-    await Promise.all([
-      ...linkedWarrantyIds.map((id) => deleteSubcollectionDoc("warranties", id)),
-      ...linkedClaimIds.map((id) => deleteSubcollectionDoc("claims", id)),
-      ...linkedDocIds.map((id) => deleteSubcollectionDoc("documents", id)),
-      ...linkedServiceIds.map((id) => deleteSubcollectionDoc("services", id)),
-    ]);
   }
-  removeProductAndRelatedLocally(productId);
+
+  removeProductLocally(productId, {
+    warrantyIds: Array.from(warrantyIdSet),
+    removeDocuments: options?.removeDocuments,
+  });
   notifyListeners();
 }
 

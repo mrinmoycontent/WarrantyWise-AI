@@ -151,7 +151,7 @@ export const ServiceHistoryView: React.FC<ServiceHistoryViewProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-slate-900">
-                      {prod?.name || "Product"}
+                      {prod?.name || "Removed product (historical record)"}
                     </span>
                     <span className="text-xs font-semibold capitalize bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
                       {rec.serviceType}
