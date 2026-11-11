@@ -13,10 +13,12 @@ import {
   CheckCheck,
   ArrowRight,
   Filter,
+  AlertTriangle,
+  Loader2,
 } from "lucide-react";
 import {
-  markNotificationAsRead,
-  markAllNotificationsAsRead,
+  markNotificationAsReadAsync,
+  markAllNotificationsAsReadAsync,
   addNotification,
   isDemoModeActive,
 } from "../services/storageService.ts";
@@ -35,6 +37,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onNavigate,
 }) => {
   const [filter, setFilter] = useState<string>("all");
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const [notifSuccess, setNotifSuccess] = useState<string | null>(null);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const filteredNotifications = notifications.filter((n) => {
     if (filter === "unread") return !n.read;
@@ -42,6 +49,44 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     if (filter === "claims") return n.type === "claim_update";
     return true;
   });
+
+  const handleMarkAllRead = async () => {
+    if (isMarkingAllRead || unreadCount === 0) return;
+    setIsMarkingAllRead(true);
+    setNotifError(null);
+    setNotifSuccess(null);
+    try {
+      const updatedCount = await markAllNotificationsAsReadAsync();
+      setNotifSuccess(
+        updatedCount > 0
+          ? `Marked ${updatedCount} alert${updatedCount === 1 ? "" : "s"} as read.`
+          : "All alerts are already read."
+      );
+    } catch (err) {
+      setNotifError(
+        err instanceof Error ? err.message : "Could not mark alerts as read. Please try again."
+      );
+    } finally {
+      setIsMarkingAllRead(false);
+    }
+  };
+
+  const handleNotificationClick = async (notif: NotificationRecord) => {
+    setNotifError(null);
+    if (!notif.read) {
+      try {
+        await markNotificationAsReadAsync(notif.id);
+      } catch (err) {
+        setNotifError(
+          err instanceof Error ? err.message : "Could not mark alert as read."
+        );
+        return;
+      }
+    }
+    if (notif.linkTarget) {
+      onNavigate(notif.linkTarget as NavView);
+    }
+  };
 
   const handleSimulateReminder = () => {
     if (!isDemoModeActive() || products.length === 0) return;
@@ -87,9 +132,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">
+            {unreadCount} Unread
+          </span>
           {isDemoModeActive() && (
           <button
+            type="button"
             onClick={handleSimulateReminder}
             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 transition-colors cursor-pointer"
           >
@@ -97,14 +146,34 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </button>
           )}
           <button
-            onClick={markAllNotificationsAsRead}
-            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            type="button"
+            onClick={handleMarkAllRead}
+            disabled={isMarkingAllRead || unreadCount === 0}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <CheckCheck className="w-4 h-4" />
-            <span>Mark All Read</span>
+            {isMarkingAllRead ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <CheckCheck className="w-4 h-4" />
+            )}
+            <span>{isMarkingAllRead ? "Marking Read..." : "Mark All Read"}</span>
           </button>
         </div>
       </div>
+
+      {notifError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{notifError}</span>
+        </div>
+      )}
+
+      {notifSuccess && (
+        <div role="status" className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{notifSuccess}</span>
+        </div>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
@@ -143,10 +212,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           {filteredNotifications.map((notif) => (
             <div
               key={notif.id}
-              onClick={() => {
-                markNotificationAsRead(notif.id);
-                if (notif.linkTarget) onNavigate(notif.linkTarget as NavView);
-              }}
+              onClick={() => void handleNotificationClick(notif)}
               className={`p-4 rounded-xl border border-slate-200 bg-white hover:border-blue-300 transition-all cursor-pointer shadow-xs ${
                 !notif.read ? "bg-blue-50/20 font-medium" : ""
               } ${getPriorityStyle(notif.priority)}`}

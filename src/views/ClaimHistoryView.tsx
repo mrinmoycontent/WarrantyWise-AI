@@ -19,13 +19,19 @@ import {
   FileQuestion,
   TrendingUp,
   RotateCcw,
+  CheckCircle2,
+  Loader2,
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
-import { deleteClaimAsync, saveClaimAsync, clearClaimsAsync } from "../services/storageService.ts";
+import {
+  clearAllClaimsAsync,
+  deleteClaimAsync,
+  updateClaimStatusAsync,
+} from "../services/storageService.ts";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { normalizeSavedClaimRecord } from "../utils/claimSanitizer.ts";
 import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
@@ -54,37 +60,37 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   onNavigate,
   onSelectProductForClaim,
 }) => {
-  const [selectedClaim, setSelectedClaim] = useState<ClaimRecord | null>(null);
+  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
+  const [selectedClaimFallback, setSelectedClaimFallback] = useState<ClaimRecord | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [activeModalTab, setActiveModalTab] = useState<"letter" | "coverage" | "evidence" | "actions" | "citations">("letter");
   const [copied, setCopied] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
-  const [isClearing, setIsClearing] = useState(false);
-  const [clearSuccessMessage, setClearSuccessMessage] = useState<string | null>(null);
-
-  const handleClearClaims = async () => {
-    const totalCount = claims.length;
-    if (totalCount === 0) return;
-    const confirmMessage = `Are you sure you want to clear all ${totalCount} claim record${totalCount > 1 ? "s" : ""} from your Claims Vault? Products, warranties, and documents will NOT be affected.`;
-    if (!window.confirm(confirmMessage)) return;
-
-    setIsClearing(true);
-    setClaimError(null);
-    setClearSuccessMessage(null);
-    try {
-      const deletedCount = await clearClaimsAsync();
-      setSelectedClaim(null);
-      setClearSuccessMessage(`Successfully cleared ${deletedCount} claim record${deletedCount > 1 ? "s" : ""} from your vault.`);
-      setTimeout(() => setClearSuccessMessage(null), 4000);
-    } catch (err) {
-      setClaimError(err instanceof Error ? err.message : "Failed to clear claims. Please retry.");
-    } finally {
-      setIsClearing(false);
-    }
-  };
+  const [claimSuccess, setClaimSuccess] = useState<string | null>(null);
+  const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
+  const [updatingStatusTarget, setUpdatingStatusTarget] = useState<ClaimRecord["status"] | null>(null);
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [isClearingClaims, setIsClearingClaims] = useState(false);
+  const [confirmDeleteClaim, setConfirmDeleteClaim] = useState<ClaimRecord | null>(null);
+  const [deletingClaimId, setDeletingClaimId] = useState<string | null>(null);
 
   const getNormalizedRecord = (claim: ClaimRecord) => {
     return normalizeSavedClaimRecord(claim, { products, warranties, documents });
+  };
+
+  const openClaimModal = (claim: ClaimRecord) => {
+    setSelectedClaimId(claim.id);
+    setSelectedClaimFallback(claim);
+    setActiveModalTab("letter");
+    setStatusSuccess(null);
+    setClaimError(null);
+  };
+
+  const closeClaimModal = () => {
+    setSelectedClaimId(null);
+    setSelectedClaimFallback(null);
+    setStatusSuccess(null);
+    setUpdatingStatusTarget(null);
   };
 
   const filteredClaims = claims.filter((c) => {
@@ -92,26 +98,78 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
     return c.status === statusFilter;
   });
 
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
+  const handleRequestDeleteClaim = (claim: ClaimRecord, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm("Delete this claim record from your vault?")) return;
     setClaimError(null);
+    setClaimSuccess(null);
+    setConfirmDeleteClaim(claim);
+  };
+
+  const handleConfirmDeleteSingleClaim = async () => {
+    if (!confirmDeleteClaim || deletingClaimId) return;
+    const targetId = confirmDeleteClaim.id;
+    setDeletingClaimId(targetId);
+    setClaimError(null);
+    setClaimSuccess(null);
     try {
-      await deleteClaimAsync(id);
-      if (selectedClaim?.id === id) setSelectedClaim(null);
+      await deleteClaimAsync(targetId);
+      if (selectedClaimId === targetId) closeClaimModal();
+      setConfirmDeleteClaim(null);
+      setClaimSuccess("Deleted the selected claim record from your vault.");
     } catch (err) {
+      setConfirmDeleteClaim(null);
       setClaimError(err instanceof Error ? err.message : "Could not delete claim record.");
+    } finally {
+      setDeletingClaimId(null);
+    }
+  };
+
+  const handleConfirmClearClaims = async () => {
+    if (isClearingClaims || claims.length === 0) return;
+    const targetCount = claims.length;
+    setIsClearingClaims(true);
+    setClaimError(null);
+    setClaimSuccess(null);
+    try {
+      const deletedCount = await clearAllClaimsAsync();
+      closeClaimModal();
+      setConfirmDeleteClaim(null);
+      setIsClearConfirmOpen(false);
+      const countUsed = deletedCount ?? targetCount;
+      setClaimSuccess(
+        `Cleared ${countUsed} claim record${countUsed === 1 ? "" : "s"}. Products, warranties, and documents remain intact.`
+      );
+    } catch (err) {
+      setIsClearConfirmOpen(false);
+      setClaimError(
+        err instanceof Error ? err.message : "Could not clear claims. Your claim records remain unchanged."
+      );
+    } finally {
+      setIsClearingClaims(false);
     }
   };
 
   const handleUpdateStatus = async (claim: ClaimRecord, newStatus: ClaimRecord["status"]) => {
+    if (updatingStatusTarget) return;
+    setUpdatingStatusTarget(newStatus);
     setClaimError(null);
-    const updated = { ...claim, status: newStatus, updatedAt: new Date().toISOString() };
+    setStatusSuccess(null);
+    setClaimSuccess(null);
     try {
-      await saveClaimAsync(updated);
-      setSelectedClaim(updated);
+      const updated = await updateClaimStatusAsync(claim.id, newStatus);
+      setSelectedClaimId(updated.id);
+      setSelectedClaimFallback(updated);
+      const label =
+        newStatus === "submitted"
+          ? "Submitted"
+          : newStatus === "approved"
+          ? "Approved"
+          : "Repaired / Resolved";
+      setStatusSuccess(`Claim status updated to "${label}".`);
     } catch (err) {
       setClaimError(err instanceof Error ? err.message : "Could not update claim status.");
+    } finally {
+      setUpdatingStatusTarget(null);
     }
   };
 
@@ -133,8 +191,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const activeSelectedClaim = selectedClaim
-    ? claims.find((c) => c.id === selectedClaim.id) || selectedClaim
+  const activeSelectedClaim = selectedClaimId
+    ? claims.find((c) => c.id === selectedClaimId) || selectedClaimFallback
     : null;
   const normalizedSelected = activeSelectedClaim ? getNormalizedRecord(activeSelectedClaim) : null;
 
@@ -155,20 +213,30 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {claims.length > 0 && (
-            <button
-              onClick={handleClearClaims}
-              disabled={isClearing}
-              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              title="Clear all claims from Claims Vault"
-            >
-              <Trash2 className="w-4 h-4 text-rose-600" />
-              <span>{isClearing ? "Clearing..." : "Clear Claims"}</span>
-            </button>
-          )}
-
+        <div className="flex items-center gap-2.5 flex-wrap">
           <button
+            type="button"
+            onClick={() => {
+              setClaimError(null);
+              setClaimSuccess(null);
+              setIsClearConfirmOpen(true);
+            }}
+            disabled={claims.length === 0 || isClearingClaims}
+            className="px-3.5 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isClearingClaims ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Trash2 className="w-4 h-4" />
+            )}
+            <span>
+              {isClearingClaims
+                ? "Clearing..."
+                : `Clear Claims${claims.length > 0 ? ` (${claims.length})` : ""}`}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate("claim-copilot")}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
           >
@@ -178,14 +246,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         </div>
       </div>
 
-      {/* Status Banners */}
-      {clearSuccessMessage && (
-        <div role="status" className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
-          <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{clearSuccessMessage}</span>
-        </div>
-      )}
-
+      {/* Error & Success Banners */}
       {claimError && (
         <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -193,12 +254,20 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         </div>
       )}
 
+      {claimSuccess && (
+        <div role="status" className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{claimSuccess}</span>
+        </div>
+      )}
+
       {/* Filter Tabs */}
       <div className="flex items-center justify-between gap-2 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
         <div className="flex items-center gap-1">
-          {["all", "potentially_covered", "potentially_excluded", "expired", "approved", "resolved"].map((st) => (
+          {["all", "potentially_covered", "potentially_excluded", "expired", "submitted", "approved", "resolved"].map((st) => (
             <button
               key={st}
+              type="button"
               onClick={() => setStatusFilter(st)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 statusFilter === st
@@ -212,6 +281,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         </div>
         {statusFilter !== "all" && (
           <button
+            type="button"
             onClick={() => setStatusFilter("all")}
             className="px-2.5 py-1 text-xs text-blue-700 hover:text-blue-900 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
             title="Reset to All Claims"
@@ -246,10 +316,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             return (
               <div
                 key={claim.id}
-                onClick={() => {
-                  setSelectedClaim(claim);
-                  setActiveModalTab("letter");
-                }}
+                data-claim-id={claim.id}
+                onClick={() => openClaimModal(claim)}
                 className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-blue-300 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="min-w-0">
@@ -285,18 +353,20 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
 
                 <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedClaim(claim);
-                      setActiveModalTab("letter");
+                      openClaimModal(claim);
                     }}
                     className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 cursor-pointer"
                   >
                     View Letter & Reasoning
                   </button>
                   <button
-                    onClick={(e) => handleDelete(claim.id, e)}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                    type="button"
+                    onClick={(e) => handleRequestDeleteClaim(claim, e)}
+                    disabled={deletingClaimId === claim.id}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer disabled:opacity-50"
                     title="Delete claim"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -309,23 +379,28 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
       )}
 
       {/* Claim Modal View */}
-      {selectedClaim && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      {activeSelectedClaim && normalizedSelected && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Claim Letter and Assessment Details"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
           <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-5">
             {/* Modal Header */}
             <div className="flex items-start justify-between pb-3 border-b border-slate-200">
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <StatusBadge
-                    status={selectedClaim.status}
+                    status={activeSelectedClaim.status}
                     size="sm"
                     policyVerified={isWarrantyPolicyVerified(
-                      normalizedSelected?.warranty,
-                      normalizedSelected?.linkedDocs
+                      normalizedSelected.warranty,
+                      normalizedSelected.linkedDocs
                     )}
                   />
-                  <span className="text-xs text-slate-400 font-mono">ID: {selectedClaim.id.slice(0, 16)}</span>
-                  {normalizedSelected?.analysis?.final_assessment && (() => {
+                  <span className="text-xs text-slate-400 font-mono">ID: {activeSelectedClaim.id.slice(0, 16)}</span>
+                  {normalizedSelected.analysis?.final_assessment && (() => {
                     const modalEvidence = evaluateClaimEvidenceConfidence(normalizedSelected.analysis.final_assessment);
                     return (
                       <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${modalEvidence.badgeClass}`}>
@@ -335,45 +410,100 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   })()}
                 </div>
                 <h2 className="text-lg font-bold text-slate-900 mt-2">
-                  {selectedClaim.title}
+                  {activeSelectedClaim.title}
                 </h2>
                 <div className="text-xs text-slate-500">
                   Target Product:{" "}
-                  {normalizedSelected?.hasResolvedProduct
+                  {normalizedSelected.hasResolvedProduct
                     ? normalizedSelected.product.name
                     : "Removed product (historical record)"}{" "}
-                  · Manifested: {selectedClaim.problemDate}
+                  · Manifested: {activeSelectedClaim.problemDate}
                 </div>
               </div>
               <button
-                onClick={() => setSelectedClaim(null)}
+                type="button"
+                onClick={closeClaimModal}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close claim details"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {claimError && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{claimError}</span>
+              </div>
+            )}
+
+            {statusSuccess && (
+              <div role="status" className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{statusSuccess}</span>
+              </div>
+            )}
 
             {/* Status Switcher Buttons */}
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="font-semibold text-slate-700">Update Resolution Standing:</span>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => handleUpdateStatus(selectedClaim, "submitted")}
-                  className="px-2.5 py-1 bg-white border border-slate-300 rounded font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  type="button"
+                  onClick={() => void handleUpdateStatus(activeSelectedClaim, "submitted")}
+                  disabled={updatingStatusTarget !== null}
+                  className={`px-2.5 py-1 rounded font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 ${
+                    activeSelectedClaim.status === "submitted"
+                      ? "bg-slate-900 text-white border border-slate-900"
+                      : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                  }`}
                 >
-                  Mark Submitted
+                  {updatingStatusTarget === "submitted" && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {updatingStatusTarget === "submitted"
+                      ? "Saving..."
+                      : activeSelectedClaim.status === "submitted"
+                      ? "Submitted ✓"
+                      : "Mark Submitted"}
+                  </span>
                 </button>
                 <button
-                  onClick={() => handleUpdateStatus(selectedClaim, "approved")}
-                  className="px-2.5 py-1 bg-emerald-600 text-white rounded font-semibold hover:bg-emerald-700 cursor-pointer"
+                  type="button"
+                  onClick={() => void handleUpdateStatus(activeSelectedClaim, "approved")}
+                  disabled={updatingStatusTarget !== null}
+                  className={`px-2.5 py-1 rounded font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 ${
+                    activeSelectedClaim.status === "approved"
+                      ? "bg-emerald-800 text-white ring-2 ring-emerald-300"
+                      : "bg-emerald-600 text-white hover:bg-emerald-700"
+                  }`}
                 >
-                  Mark Approved
+                  {updatingStatusTarget === "approved" && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {updatingStatusTarget === "approved"
+                      ? "Saving..."
+                      : activeSelectedClaim.status === "approved"
+                      ? "Approved ✓"
+                      : "Mark Approved"}
+                  </span>
                 </button>
                 <button
-                  onClick={() => handleUpdateStatus(selectedClaim, "resolved")}
-                  className="px-2.5 py-1 bg-blue-600 text-white rounded font-semibold hover:bg-blue-700 cursor-pointer"
+                  type="button"
+                  onClick={() => void handleUpdateStatus(activeSelectedClaim, "resolved")}
+                  disabled={updatingStatusTarget !== null}
+                  className={`px-2.5 py-1 rounded font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 ${
+                    activeSelectedClaim.status === "resolved"
+                      ? "bg-blue-800 text-white ring-2 ring-blue-300"
+                      : "bg-blue-600 text-white hover:bg-blue-700"
+                  }`}
                 >
-                  Mark Repaired / Resolved
+                  {updatingStatusTarget === "resolved" && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {updatingStatusTarget === "resolved"
+                      ? "Saving..."
+                      : activeSelectedClaim.status === "resolved"
+                      ? "Repaired / Resolved ✓"
+                      : "Mark Repaired / Resolved"}
+                  </span>
                 </button>
               </div>
             </div>
@@ -381,6 +511,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Modal Navigation Tabs */}
             <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl overflow-x-auto text-xs">
               <button
+                type="button"
                 onClick={() => setActiveModalTab("letter")}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeModalTab === "letter"
@@ -391,6 +522,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 Claim Letter & Notice
               </button>
               <button
+                type="button"
                 onClick={() => setActiveModalTab("coverage")}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeModalTab === "coverage"
@@ -401,6 +533,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 4-Tier Coverage Assessment
               </button>
               <button
+                type="button"
                 onClick={() => setActiveModalTab("evidence")}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeModalTab === "evidence"
@@ -411,6 +544,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 Evidence Checklist
               </button>
               <button
+                type="button"
                 onClick={() => setActiveModalTab("actions")}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeModalTab === "actions"
@@ -421,6 +555,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 Safe Next Actions
               </button>
               <button
+                type="button"
                 onClick={() => setActiveModalTab("citations")}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   activeModalTab === "citations"
@@ -428,12 +563,12 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Policy Citations ({normalizedSelected?.analysis.final_assessment?.supporting_clauses?.length || 0})
+                Policy Citations ({normalizedSelected.analysis.final_assessment?.supporting_clauses?.length || 0})
               </button>
             </div>
 
             {/* Tab 1: Claim Letter */}
-            {activeModalTab === "letter" && normalizedSelected && (
+            {activeModalTab === "letter" && (
               <div className="space-y-4">
                 {/* Copilot Reasoning Summary */}
                 {normalizedSelected.analysis.summary && (
@@ -455,6 +590,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <button
+                        type="button"
                         onClick={() => handleCopy(normalizedSelected.claimDraft.body)}
                         className="text-xs text-blue-600 font-semibold flex items-center gap-1 hover:underline cursor-pointer"
                       >
@@ -462,7 +598,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                         <span>{copied ? "Copied" : "Copy Letter"}</span>
                       </button>
                       <button
-                        onClick={() => handleDownload(selectedClaim)}
+                        type="button"
+                        onClick={() => handleDownload(activeSelectedClaim)}
                         className="text-xs text-slate-600 font-semibold flex items-center gap-1 hover:underline cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -485,7 +622,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 2: 4-Tier Coverage Assessment */}
             {activeModalTab === "coverage" && (
               <div className="space-y-4">
-                {normalizedSelected?.analysis.coverage_assessment ? (
+                {normalizedSelected.analysis.coverage_assessment ? (
                   <SeparatedCoverageView
                     coverageAssessment={normalizedSelected.analysis.coverage_assessment}
                     hasPolicyDocument={isWarrantyPolicyVerified(
@@ -504,7 +641,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 3: Evidence Checklist */}
             {activeModalTab === "evidence" && (
               <div className="space-y-4">
-                {normalizedSelected?.analysis.evidence_checklist ? (
+                {normalizedSelected.analysis.evidence_checklist ? (
                   <EvidenceChecklistView items={normalizedSelected.analysis.evidence_checklist} />
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
@@ -517,14 +654,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 4: Safe Next Actions */}
             {activeModalTab === "actions" && (
               <div className="space-y-4">
-                {normalizedSelected?.analysis.recommended_actions ? (
+                {normalizedSelected.analysis.recommended_actions ? (
                   <SafeActionsView
                     actions={normalizedSelected.analysis.recommended_actions}
                     productCategory={normalizedSelected.product.category}
                     productName={normalizedSelected.product.name}
-                    reportedProblem={selectedClaim.reportedProblem}
-                    symptoms={selectedClaim.symptoms}
-                    physicalDamage={selectedClaim.physicalDamage}
+                    reportedProblem={activeSelectedClaim.reportedProblem}
+                    symptoms={activeSelectedClaim.symptoms}
+                    physicalDamage={activeSelectedClaim.physicalDamage}
                   />
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
@@ -540,7 +677,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 <div className="text-xs text-slate-500">
                   Every citation below was verified against uploaded warranty documentation:
                 </div>
-                {normalizedSelected?.analysis.final_assessment?.supporting_clauses &&
+                {normalizedSelected.analysis.final_assessment?.supporting_clauses &&
                 normalizedSelected.analysis.final_assessment.supporting_clauses.length > 0 ? (
                   <div className="space-y-2.5">
                     {normalizedSelected.analysis.final_assessment.supporting_clauses.map((c, i) => (
@@ -558,10 +695,113 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Modal Footer */}
             <div className="flex justify-end pt-3 border-t border-slate-200">
               <button
-                onClick={() => setSelectedClaim(null)}
+                type="button"
+                onClick={closeClaimModal}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 Close Vault Record
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear Claims Confirmation Modal */}
+      {isClearConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Clear Claims"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Clear All Claims ({claims.length})?
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  This will permanently delete all{" "}
+                  <strong>{claims.length}</strong> claim record
+                  {claims.length === 1 ? "" : "s"} from your claims vault. Your
+                  registered products, warranties, invoices, and uploaded
+                  documents will not be deleted.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsClearConfirmOpen(false)}
+                disabled={isClearingClaims}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmClearClaims()}
+                disabled={isClearingClaims}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {isClearingClaims && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isClearingClaims
+                    ? "Clearing..."
+                    : `Clear ${claims.length} Claim${claims.length === 1 ? "" : "s"}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Single Claim Delete Confirmation Modal */}
+      {confirmDeleteClaim && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Delete Claim"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-100 text-rose-700 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Delete Claim Record?
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to delete{" "}
+                  <strong>{confirmDeleteClaim.title}</strong>? Your linked
+                  product, warranty, and invoices will stay intact.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteClaim(null)}
+                disabled={deletingClaimId !== null}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteSingleClaim()}
+                disabled={deletingClaimId !== null}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {deletingClaimId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{deletingClaimId ? "Deleting..." : "Delete Claim"}</span>
               </button>
             </div>
           </div>

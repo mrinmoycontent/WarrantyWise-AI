@@ -62,6 +62,7 @@ const STORAGE_KEYS = {
   DEMO_DOCUMENTS: "warrantywise_demo_documents_v2",
   DEMO_SERVICES: "warrantywise_demo_services_v2",
   DEMO_NOTIFICATIONS: "warrantywise_demo_notifications_v2",
+  DEMO_CLAIMS_CLEARED: "warrantywise_demo_claims_cleared_v2",
 };
 
 type Listener = () => void;
@@ -602,6 +603,9 @@ export function getClaims(): ClaimRecord[] {
   }
 
   if (isDemoModeActive()) {
+    if (localStorage.getItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED) === "true") {
+      return [];
+    }
     seedDemoDataIfEmpty();
     const demoRaw = localStorage.getItem(STORAGE_KEYS.DEMO_CLAIMS);
     if (demoRaw) return JSON.parse(demoRaw);
@@ -610,10 +614,13 @@ export function getClaims(): ClaimRecord[] {
   return [];
 }
 
-function triggerClaimNotification(guaranteedClaim: ClaimRecord): void {
-  addNotification({
-    id: `notif_${Date.now()}`,
-    userId: guaranteedClaim.userId,
+function buildClaimNotification(guaranteedClaim: ClaimRecord): NotificationRecord {
+  const notifUserId = isDemoModeActive()
+    ? "usr_demo_presentation"
+    : auth.currentUser?.uid || guaranteedClaim.userId || getActiveUserId();
+  return {
+    id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    userId: notifUserId,
     claimId: guaranteedClaim.id,
     productId: guaranteedClaim.productId,
     type: "claim_update",
@@ -622,12 +629,19 @@ function triggerClaimNotification(guaranteedClaim: ClaimRecord): void {
     date: new Date().toISOString(),
     read: false,
     priority: "high",
-    linkTarget: "claim-copilot",
-  });
+    linkTarget: "claim-history",
+  };
+}
+
+function triggerClaimNotification(guaranteedClaim: ClaimRecord): void {
+  addNotification(buildClaimNotification(guaranteedClaim));
 }
 
 export function saveClaim(claim: ClaimRecord): void {
   const guaranteedClaim = normalizeClaimForSave(claim);
+  if (isDemoModeActive()) {
+    localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED);
+  }
   upsertLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), guaranteedClaim);
 
   if (auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === guaranteedClaim.userId) {
@@ -763,11 +777,19 @@ export function saveServiceRecord(record: ServiceRecord): void {
 // ==========================================
 // NOTIFICATIONS
 // ==========================================
+function sortNotificationsNewestFirst(items: NotificationRecord[]): NotificationRecord[] {
+  return [...items].sort((a, b) => {
+    const tA = new Date(a.date || 0).getTime() || 0;
+    const tB = new Date(b.date || 0).getTime() || 0;
+    return tB - tA;
+  });
+}
+
 export function getNotifications(): NotificationRecord[] {
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) return sortNotificationsNewestFirst(JSON.parse(raw));
   } catch (e) {
     console.warn("Notifications read error:", e);
   }
@@ -775,16 +797,19 @@ export function getNotifications(): NotificationRecord[] {
   if (isDemoModeActive()) {
     seedDemoDataIfEmpty();
     const demoRaw = localStorage.getItem(STORAGE_KEYS.DEMO_NOTIFICATIONS);
-    if (demoRaw) return JSON.parse(demoRaw);
+    if (demoRaw) return sortNotificationsNewestFirst(JSON.parse(demoRaw));
   }
 
   return [];
 }
 
 export function addNotification(notif: NotificationRecord): void {
-  const cleanNotif = stripUndefinedFields(notif);
+  const activeUid = isDemoModeActive()
+    ? "usr_demo_presentation"
+    : auth.currentUser?.uid || notif.userId || getActiveUserId();
+  const cleanNotif = stripUndefinedFields({ ...notif, userId: activeUid });
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
-  const notifications = getNotifications();
+  const notifications = getNotifications().filter((n) => n.id !== cleanNotif.id);
   notifications.unshift(cleanNotif);
   localStorage.setItem(key, JSON.stringify(notifications));
 
@@ -798,36 +823,154 @@ export function addNotification(notif: NotificationRecord): void {
   notifyListeners();
 }
 
-export function markNotificationAsRead(notifId: string): void {
-  const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
-  const notifications = getNotifications().map((n) => (n.id === notifId ? { ...n, read: true } : n));
-  localStorage.setItem(key, JSON.stringify(notifications));
-  const target = notifications.find((n) => n.id === notifId);
-  if (target && auth.currentUser && !isDemoModeActive() && auth.currentUser.uid === target.userId) {
-    const path = `users/${target.userId}/notifications/${target.id}`;
-    setDoc(doc(db, "users", target.userId, "notifications", target.id), stripUndefinedFields(target), { merge: true }).catch(
-      (err) => handleFirestoreError(err, OperationType.WRITE, path)
-    );
+export async function addNotificationAsync(notif: NotificationRecord): Promise<void> {
+  const activeUid = isDemoModeActive()
+    ? "usr_demo_presentation"
+    : auth.currentUser?.uid || notif.userId || getActiveUserId();
+  const cleanNotif = stripUndefinedFields({ ...notif, userId: activeUid });
+  if (!isDemoModeActive()) {
+    if (!auth.currentUser) {
+      throw new Error("Authentication required. Please sign in with Google to save notifications.");
+    }
+    const uid = auth.currentUser.uid;
+    const path = `users/${uid}/notifications/${cleanNotif.id}`;
+    try {
+      await setDoc(doc(db, "users", uid, "notifications", cleanNotif.id), cleanNotif);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
   }
+  const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
+  const notifications = getNotifications().filter((n) => n.id !== cleanNotif.id);
+  notifications.unshift(cleanNotif);
+  localStorage.setItem(key, JSON.stringify(sortNotificationsNewestFirst(notifications)));
   notifyListeners();
 }
 
-export function markAllNotificationsAsRead(): void {
+export async function markNotificationAsReadAsync(notifId: string): Promise<void> {
+  if (!notifId) return;
   const key = getKey(STORAGE_KEYS.NOTIFICATIONS_PREFIX);
-  const notifications = getNotifications().map((n) => ({ ...n, read: true }));
-  localStorage.setItem(key, JSON.stringify(notifications));
-  if (auth.currentUser && !isDemoModeActive()) {
-    const uid = auth.currentUser.uid;
-    notifications
-      .filter((n) => n.userId === uid)
-      .forEach((n) => {
-        const path = `users/${uid}/notifications/${n.id}`;
-        setDoc(doc(db, "users", uid, "notifications", n.id), stripUndefinedFields(n), { merge: true }).catch(
-          (err) => handleFirestoreError(err, OperationType.WRITE, path)
-        );
-      });
+  const current = getNotifications();
+
+  if (isDemoModeActive()) {
+    const updated = current.map((n) => (n.id === notifId ? { ...n, read: true } : n));
+    localStorage.setItem(STORAGE_KEYS.DEMO_NOTIFICATIONS, JSON.stringify(updated));
+    notifyListeners();
+    return;
   }
+
+  if (!auth.currentUser) {
+    throw new Error("Authentication required. Please sign in with Google to update alert status.");
+  }
+
+  const uid = auth.currentUser.uid;
+  const target = current.find((n) => n.id === notifId);
+  const payload: NotificationRecord = stripUndefinedFields({
+    ...(target || {
+      id: notifId,
+      type: "system" as const,
+      title: "Notification",
+      message: "",
+      date: new Date().toISOString(),
+      priority: "normal" as const,
+    }),
+    id: notifId,
+    userId: uid,
+    read: true,
+  });
+
+  const path = `users/${uid}/notifications/${notifId}`;
+  try {
+    await setDoc(doc(db, "users", uid, "notifications", notifId), payload, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+
+  const updated = current.map((n) =>
+    n.id === notifId ? { ...n, userId: uid, read: true } : n
+  );
+  localStorage.setItem(key, JSON.stringify(sortNotificationsNewestFirst(updated)));
   notifyListeners();
+}
+
+export function markNotificationAsRead(notifId: string): void {
+  void markNotificationAsReadAsync(notifId).catch((err) => {
+    console.warn("Notification mark-read failed:", err);
+  });
+}
+
+export async function markAllNotificationsAsReadAsync(): Promise<number> {
+  const localCurrent = getNotifications();
+
+  if (isDemoModeActive()) {
+    const unreadCount = localCurrent.filter((n) => !n.read).length;
+    const updated = localCurrent.map((n) => ({
+      ...n,
+      userId: n.userId || "usr_demo_presentation",
+      read: true,
+    }));
+    localStorage.setItem(STORAGE_KEYS.DEMO_NOTIFICATIONS, JSON.stringify(updated));
+    notifyListeners();
+    return unreadCount;
+  }
+
+  if (!auth.currentUser) {
+    throw new Error("Authentication required. Please sign in with Google to mark alerts as read.");
+  }
+
+  const uid = auth.currentUser.uid;
+  const key = `${STORAGE_KEYS.NOTIFICATIONS_PREFIX}${uid}`;
+  const mergedById = new Map<string, NotificationRecord>();
+
+  try {
+    const snap = await getDocs(collection(db, "users", uid, "notifications"));
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as NotificationRecord;
+      mergedById.set(docSnap.id, { ...data, id: data.id || docSnap.id });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/notifications`);
+  }
+
+  for (const localItem of localCurrent) {
+    if (localItem?.id && !mergedById.has(localItem.id)) {
+      mergedById.set(localItem.id, localItem);
+    }
+  }
+
+  const allNotifications = Array.from(mergedById.values());
+  const toPersist = allNotifications.filter((n) => !n.read || n.userId !== uid);
+  const unreadUpdatedCount = allNotifications.filter((n) => !n.read).length;
+
+  await Promise.all(
+    toPersist.map(async (item) => {
+      const cleanPayload = stripUndefinedFields({
+        ...item,
+        id: item.id,
+        userId: uid,
+        read: true,
+      });
+      const path = `users/${uid}/notifications/${item.id}`;
+      try {
+        await setDoc(doc(db, "users", uid, "notifications", item.id), cleanPayload, { merge: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    })
+  );
+
+  const nextList = sortNotificationsNewestFirst(
+    allNotifications.map((n) => ({ ...n, userId: uid, read: true }))
+  );
+  localStorage.setItem(key, JSON.stringify(nextList));
+  notifyListeners();
+  return unreadUpdatedCount;
+}
+
+export function markAllNotificationsAsRead(): void {
+  void markAllNotificationsAsReadAsync().catch((err) => {
+    console.warn("Mark all notifications as read failed:", err);
+  });
 }
 
 // Check duplicate product
@@ -1058,10 +1201,17 @@ function seedDemoDataIfEmpty(): void {
 
   localStorage.setItem(STORAGE_KEYS.DEMO_PRODUCTS, JSON.stringify(demoProducts));
   localStorage.setItem(STORAGE_KEYS.DEMO_WARRANTIES, JSON.stringify(demoWarranties));
-  localStorage.setItem(STORAGE_KEYS.DEMO_CLAIMS, JSON.stringify(sampleClaims));
+  if (
+    localStorage.getItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED) !== "true" &&
+    localStorage.getItem(STORAGE_KEYS.DEMO_CLAIMS) === null
+  ) {
+    localStorage.setItem(STORAGE_KEYS.DEMO_CLAIMS, JSON.stringify(sampleClaims));
+  }
   localStorage.setItem(STORAGE_KEYS.DEMO_DOCUMENTS, JSON.stringify(sampleDocuments));
   localStorage.setItem(STORAGE_KEYS.DEMO_SERVICES, JSON.stringify(sampleServiceHistory));
-  localStorage.setItem(STORAGE_KEYS.DEMO_NOTIFICATIONS, JSON.stringify(sampleNotifications));
+  if (localStorage.getItem(STORAGE_KEYS.DEMO_NOTIFICATIONS) === null) {
+    localStorage.setItem(STORAGE_KEYS.DEMO_NOTIFICATIONS, JSON.stringify(sampleNotifications));
+  }
 }
 
 // Reset Demo Data
@@ -1069,6 +1219,7 @@ export function resetToDemoData(): void {
   localStorage.removeItem(STORAGE_KEYS.DEMO_PRODUCTS);
   localStorage.removeItem(STORAGE_KEYS.DEMO_WARRANTIES);
   localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS);
+  localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED);
   localStorage.removeItem(STORAGE_KEYS.DEMO_DOCUMENTS);
   localStorage.removeItem(STORAGE_KEYS.DEMO_SERVICES);
   localStorage.removeItem(STORAGE_KEYS.DEMO_NOTIFICATIONS);
@@ -1279,7 +1430,7 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         const cloudNotifs: NotificationRecord[] = [];
         snapshot.forEach((d) => cloudNotifs.push(d.data() as NotificationRecord));
         const key = `${STORAGE_KEYS.NOTIFICATIONS_PREFIX}${uid}`;
-        localStorage.setItem(key, JSON.stringify(cloudNotifs));
+        localStorage.setItem(key, JSON.stringify(sortNotificationsNewestFirst(cloudNotifs)));
         notifyListeners();
       },
       (error) => {
@@ -1494,9 +1645,66 @@ export async function saveWarrantyAsync(warranty: WarrantyRecord): Promise<void>
 export async function saveClaimAsync(claim: ClaimRecord): Promise<void> {
   const guaranteedClaim = normalizeClaimForSave(claim);
   await persistSubcollectionDoc("claims", guaranteedClaim.id, guaranteedClaim as unknown as Record<string, unknown>);
+  if (isDemoModeActive()) {
+    localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED);
+  }
   upsertLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), guaranteedClaim);
-  triggerClaimNotification(guaranteedClaim);
+  try {
+    await addNotificationAsync(buildClaimNotification(guaranteedClaim));
+  } catch (notifErr) {
+    console.warn("Claim alert notification could not be saved:", notifErr);
+  }
   notifyListeners();
+}
+
+export async function updateClaimStatusAsync(
+  claimId: string,
+  newStatus: ClaimRecord["status"]
+): Promise<ClaimRecord> {
+  if (!claimId) {
+    throw new Error("Claim identifier is required to update status.");
+  }
+
+  let existing = getClaims().find((c) => c.id === claimId);
+  if (!existing && !isDemoModeActive() && auth.currentUser) {
+    const uid = auth.currentUser.uid;
+    try {
+      const snap = await getDoc(doc(db, "users", uid, "claims", claimId));
+      if (snap.exists()) {
+        existing = snap.data() as ClaimRecord;
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}/claims/${claimId}`);
+    }
+  }
+
+  if (!existing) {
+    throw new Error("Claim record could not be found in your vault.");
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated = normalizeClaimForSave({
+    ...existing,
+    status: newStatus,
+    ...(newStatus === "submitted" && !existing.submissionDate ? { submissionDate: nowIso } : {}),
+    ...(newStatus === "resolved" ? { resolutionDate: nowIso } : {}),
+    updatedAt: nowIso,
+  });
+
+  await persistSubcollectionDoc("claims", updated.id, updated as unknown as Record<string, unknown>);
+  if (isDemoModeActive()) {
+    localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED);
+  }
+  upsertLocalRecord(getKey(STORAGE_KEYS.CLAIMS_PREFIX), getClaims(), updated);
+  notifyListeners();
+
+  try {
+    await addNotificationAsync(buildClaimNotification(updated));
+  } catch (notifErr) {
+    console.warn("Claim status notification could not be persisted:", notifErr);
+  }
+
+  return updated;
 }
 
 export async function saveDocumentAsync(docData: UploadedDocument): Promise<void> {
@@ -1570,35 +1778,41 @@ export async function deleteClaimAsync(claimId: string): Promise<void> {
   notifyListeners();
 }
 
-export async function clearClaimsAsync(): Promise<number> {
-  const currentClaims = getClaims();
-  const count = currentClaims.length;
-  if (count === 0) return 0;
-
+export async function clearAllClaimsAsync(): Promise<number> {
   if (isDemoModeActive()) {
-    localStorage.removeItem(STORAGE_KEYS.DEMO_CLAIMS);
+    const existingDemoClaims = getClaims();
+    localStorage.setItem(STORAGE_KEYS.DEMO_CLAIMS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.DEMO_CLAIMS_CLEARED, "true");
     notifyListeners();
-    return count;
+    return existingDemoClaims.length;
   }
 
   if (!auth.currentUser) {
-    throw new Error("Authentication required. Please sign in with Google to clear claims.");
+    throw new Error("Authentication required. Please sign in with Google to clear your claims.");
   }
 
   const uid = auth.currentUser.uid;
-  for (const claim of currentClaims) {
-    const path = `users/${uid}/claims/${claim.id}`;
-    try {
-      await deleteDoc(doc(db, "users", uid, "claims", claim.id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
-    }
+  const localClaims = getClaims();
+  const claimIdSet = new Set<string>(localClaims.map((c) => c.id).filter(Boolean));
+
+  try {
+    const snap = await getDocs(collection(db, "users", uid, "claims"));
+    snap.forEach((d) => {
+      if (d.id) claimIdSet.add(d.id);
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/claims`);
   }
 
-  localStorage.removeItem(getKey(STORAGE_KEYS.CLAIMS_PREFIX));
+  const idsToDelete = Array.from(claimIdSet);
+  await Promise.all(idsToDelete.map((id) => deleteSubcollectionDoc("claims", id)));
+
+  localStorage.setItem(`${STORAGE_KEYS.CLAIMS_PREFIX}${uid}`, JSON.stringify([]));
   notifyListeners();
-  return count;
+  return idsToDelete.length;
 }
+
+export const clearClaimsAsync = clearAllClaimsAsync;
 
 export async function deleteDocumentAsync(docId: string): Promise<void> {
   await deleteSubcollectionDoc("documents", docId);
