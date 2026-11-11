@@ -26,12 +26,21 @@ import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
 import { deleteClaimAsync, saveClaimAsync } from "../services/storageService.ts";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
-import type { ClaimRecord, ProductItem } from "../types/warranty.ts";
+import { normalizeSavedClaimRecord } from "../utils/claimSanitizer.ts";
+import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
+import type {
+  ClaimRecord,
+  ProductItem,
+  UploadedDocument,
+  WarrantyRecord,
+} from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
 interface ClaimHistoryViewProps {
   claims: ClaimRecord[];
   products: ProductItem[];
+  warranties?: WarrantyRecord[];
+  documents?: UploadedDocument[];
   onNavigate: (view: NavView) => void;
   onSelectProductForClaim: (product: ProductItem) => void;
 }
@@ -39,6 +48,8 @@ interface ClaimHistoryViewProps {
 export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   claims,
   products,
+  warranties = [],
+  documents = [],
   onNavigate,
   onSelectProductForClaim,
 }) => {
@@ -50,6 +61,23 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
 
   const getProduct = (productId: string) => {
     return products.find((p) => p.id === productId);
+  };
+
+  const getWarrantyForProduct = (product?: ProductItem) => {
+    if (!product) return undefined;
+    return warranties.find(
+      (w) => (product.warrantyId && w.id === product.warrantyId) || w.productId === product.id
+    );
+  };
+
+  const getNormalizedRecord = (claim: ClaimRecord) => {
+    const product = getProduct(claim.productId);
+    const warranty = getWarrantyForProduct(product);
+    return {
+      product,
+      warranty,
+      ...normalizeSavedClaimRecord(claim, { product, warranty, documents }),
+    };
   };
 
   const filteredClaims = claims.filter((c) => {
@@ -87,7 +115,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   };
 
   const handleDownload = (claim: ClaimRecord) => {
-    const textToSave = `========================================================\nWARRANTYWISE AI - CLAIM VAULT RECORD\n========================================================\n\nTitle: ${claim.title}\nStatus: ${claim.status}\nDate Reported: ${claim.problemDate}\n\nREASONING SUMMARY:\n${claim.copilotAnalysis?.summary || "N/A"}\n\n--------------------------------------------------------\nDRAFTED DEMAND LETTER\n--------------------------------------------------------\n${claim.claimDraft?.body || "N/A"}\n\nRequested Resolution: ${claim.claimDraft?.requested_resolution || "N/A"}`;
+    const normalized = getNormalizedRecord(claim);
+    const textToSave = `========================================================\nWARRANTYWISE AI - CLAIM VAULT RECORD\n========================================================\n\nTitle: ${claim.title}\nStatus: ${claim.status}\nDate Reported: ${claim.problemDate}\n\nREASONING SUMMARY:\n${normalized.analysis.summary || "N/A"}\n\n--------------------------------------------------------\nDRAFTED DEMAND LETTER\n--------------------------------------------------------\n${normalized.claimDraft.body || "N/A"}\n\nRequested Resolution: ${normalized.claimDraft.requested_resolution || "N/A"}`;
     const blob = new Blob([textToSave], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -96,6 +125,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const normalizedSelected = selectedClaim ? getNormalizedRecord(selectedClaim) : null;
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6">
@@ -166,8 +197,9 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
       ) : (
         <div className="space-y-4">
           {filteredClaims.map((claim) => {
-            const prod = getProduct(claim.productId);
-            const evidenceInfo = evaluateClaimEvidenceConfidence(claim.copilotAnalysis?.final_assessment);
+            const normalized = getNormalizedRecord(claim);
+            const prod = normalized.product;
+            const evidenceInfo = evaluateClaimEvidenceConfidence(normalized.analysis.final_assessment);
             return (
               <div
                 key={claim.id}
@@ -179,7 +211,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-3 mb-1.5 flex-wrap">
-                    <StatusBadge status={claim.status} size="sm" />
+                    <StatusBadge
+                      status={claim.status}
+                      size="sm"
+                      policyVerified={isWarrantyPolicyVerified(
+                        normalized.warranty,
+                        normalized.linkedDocs
+                      )}
+                    />
                     <span className="text-xs font-bold text-slate-900 truncate">
                       {prod?.name || "Removed product (historical record)"}
                     </span>
@@ -232,10 +271,17 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             <div className="flex items-start justify-between pb-3 border-b border-slate-200">
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <StatusBadge status={selectedClaim.status} size="sm" />
+                  <StatusBadge
+                    status={selectedClaim.status}
+                    size="sm"
+                    policyVerified={isWarrantyPolicyVerified(
+                      normalizedSelected?.warranty,
+                      normalizedSelected?.linkedDocs
+                    )}
+                  />
                   <span className="text-xs text-slate-400 font-mono">ID: {selectedClaim.id.slice(0, 16)}</span>
-                  {selectedClaim.copilotAnalysis?.final_assessment && (() => {
-                    const modalEvidence = evaluateClaimEvidenceConfidence(selectedClaim.copilotAnalysis.final_assessment);
+                  {normalizedSelected?.analysis?.final_assessment && (() => {
+                    const modalEvidence = evaluateClaimEvidenceConfidence(normalizedSelected.analysis.final_assessment);
                     return (
                       <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${modalEvidence.badgeClass}`}>
                         {modalEvidence.label}
@@ -272,7 +318,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   onClick={() => handleUpdateStatus(selectedClaim, "approved")}
                   className="px-2.5 py-1 bg-emerald-600 text-white rounded font-semibold hover:bg-emerald-700 cursor-pointer"
                 >
-                  Mark Approved (RMA Issued)
+                  Mark Approved
                 </button>
                 <button
                   onClick={() => handleUpdateStatus(selectedClaim, "resolved")}
@@ -333,22 +379,22 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Policy Citations ({selectedClaim.copilotAnalysis?.final_assessment?.supporting_clauses?.length || 0})
+                Policy Citations ({normalizedSelected?.analysis.final_assessment?.supporting_clauses?.length || 0})
               </button>
             </div>
 
             {/* Tab 1: Claim Letter */}
-            {activeModalTab === "letter" && selectedClaim.claimDraft && (
+            {activeModalTab === "letter" && normalizedSelected && (
               <div className="space-y-4">
                 {/* Copilot Reasoning Summary */}
-                {selectedClaim.copilotAnalysis && (
+                {normalizedSelected.analysis.summary && (
                   <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 text-xs space-y-2">
                     <div className="font-bold text-blue-900 text-sm flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-blue-600" />
                       <span>Copilot Reasoning Assessment</span>
                     </div>
                     <p className="text-slate-700 leading-relaxed">
-                      {selectedClaim.copilotAnalysis.summary}
+                      {normalizedSelected.analysis.summary}
                     </p>
                   </div>
                 )}
@@ -356,11 +402,11 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <div className="font-bold text-xs text-slate-900">
-                      Formal Letter Content (Recipient: {selectedClaim.claimDraft.recipient_type})
+                      Formal Letter Content (Recipient: {normalizedSelected.claimDraft.recipient_type})
                     </div>
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => handleCopy(selectedClaim.claimDraft!.body)}
+                        onClick={() => handleCopy(normalizedSelected.claimDraft.body)}
                         className="text-xs text-blue-600 font-semibold flex items-center gap-1 hover:underline cursor-pointer"
                       >
                         {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -377,11 +423,11 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                   </div>
 
                   <div className="p-4 rounded-xl bg-slate-900 text-slate-200 font-mono text-xs whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
-                    {selectedClaim.claimDraft.body}
+                    {normalizedSelected.claimDraft.body}
                   </div>
 
                   <div className="text-xs text-slate-600 p-3 bg-slate-50 rounded-lg border border-slate-200">
-                    <strong>Requested Resolution:</strong> {selectedClaim.claimDraft.requested_resolution}
+                    <strong>Requested Resolution:</strong> {normalizedSelected.claimDraft.requested_resolution}
                   </div>
                 </div>
               </div>
@@ -390,8 +436,14 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 2: 4-Tier Coverage Assessment */}
             {activeModalTab === "coverage" && (
               <div className="space-y-4">
-                {selectedClaim.copilotAnalysis?.coverage_assessment ? (
-                  <SeparatedCoverageView coverageAssessment={selectedClaim.copilotAnalysis.coverage_assessment} />
+                {normalizedSelected?.analysis.coverage_assessment ? (
+                  <SeparatedCoverageView
+                    coverageAssessment={normalizedSelected.analysis.coverage_assessment}
+                    hasPolicyDocument={isWarrantyPolicyVerified(
+                      normalizedSelected.warranty,
+                      normalizedSelected.linkedDocs
+                    )}
+                  />
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
                     No separated coverage assessment stored for this record.
@@ -403,8 +455,8 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 3: Evidence Checklist */}
             {activeModalTab === "evidence" && (
               <div className="space-y-4">
-                {selectedClaim.copilotAnalysis?.evidence_checklist ? (
-                  <EvidenceChecklistView items={selectedClaim.copilotAnalysis.evidence_checklist} />
+                {normalizedSelected?.analysis.evidence_checklist ? (
+                  <EvidenceChecklistView items={normalizedSelected.analysis.evidence_checklist} />
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
                     No evidence checklist stored for this record.
@@ -416,9 +468,9 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             {/* Tab 4: Safe Next Actions */}
             {activeModalTab === "actions" && (
               <div className="space-y-4">
-                {selectedClaim.copilotAnalysis?.recommended_actions ? (
+                {normalizedSelected?.analysis.recommended_actions ? (
                   <SafeActionsView
-                    actions={selectedClaim.copilotAnalysis.recommended_actions}
+                    actions={normalizedSelected.analysis.recommended_actions}
                     productCategory={getProduct(selectedClaim.productId)?.category}
                     productName={getProduct(selectedClaim.productId)?.name}
                     reportedProblem={selectedClaim.reportedProblem}
@@ -439,10 +491,10 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                 <div className="text-xs text-slate-500">
                   Every citation below was verified against uploaded warranty documentation:
                 </div>
-                {selectedClaim.copilotAnalysis?.final_assessment?.supporting_clauses &&
-                selectedClaim.copilotAnalysis.final_assessment.supporting_clauses.length > 0 ? (
+                {normalizedSelected?.analysis.final_assessment?.supporting_clauses &&
+                normalizedSelected.analysis.final_assessment.supporting_clauses.length > 0 ? (
                   <div className="space-y-2.5">
-                    {selectedClaim.copilotAnalysis.final_assessment.supporting_clauses.map((c, i) => (
+                    {normalizedSelected.analysis.final_assessment.supporting_clauses.map((c, i) => (
                       <PolicyCitationCard key={i} citation={c} />
                     ))}
                   </div>

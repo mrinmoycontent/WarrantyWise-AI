@@ -547,7 +547,7 @@ export const AddProductView: React.FC<AddProductViewProps> = ({
       const linkedSourceDoc =
         preparedDocs.find((d) => isPolicyDocumentType(d.documentType)) || preparedDocs[0];
       const mergedRequiredDocuments = Array.from(
-        new Set([...extractedRequiredDocs, ...stagedDocuments.map((d) => d.name)].filter(Boolean))
+        new Set(extractedRequiredDocs.filter(Boolean))
       );
 
       const nowIso = new Date().toISOString();

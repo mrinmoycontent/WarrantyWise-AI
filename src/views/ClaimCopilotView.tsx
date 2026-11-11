@@ -33,7 +33,13 @@ import { FinalAssessmentCard } from "../components/FinalAssessmentCard.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { formatProductDisplayName } from "../utils/productFormat.ts";
-import { classifySupportingDocuments, isPolicyDocumentType } from "../utils/documentClassification.ts";
+import {
+  classifySupportingDocuments,
+  getLinkedDocumentsForProduct,
+  isPolicyDocumentType,
+  resolveEffectiveDocumentType,
+} from "../utils/documentClassification.ts";
+import { sanitizeClaimAnalysis } from "../utils/claimSanitizer.ts";
 import {
   buildPolicyTermsExcerpt,
   hasExtractedWarrantyInfo,
@@ -171,12 +177,13 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
       (activeProduct?.warrantyId && w.id === activeProduct.warrantyId) ||
       w.productId === activeProductId
   );
-  const activeDocumentsRaw = documents.filter((d) => d.productId === activeProductId);
+  const activeDocumentsRaw = getLinkedDocumentsForProduct(documents, activeProduct, activeWarranty);
   const classifiedActiveDocs = classifySupportingDocuments(
     activeDocumentsRaw.map((d) => {
+      const effectiveType = resolveEffectiveDocumentType(d, activeWarranty);
       const hasDocWarranty = Boolean(d.extractionResult && hasExtractedWarrantyInfo(d.extractionResult.warranty));
       let excerpt: string | undefined;
-      if (d.extractionResult && isPolicyDocumentType(d.documentType)) {
+      if (d.extractionResult && isPolicyDocumentType(effectiveType)) {
         excerpt = buildPolicyTermsExcerpt(d.extractionResult);
       } else if (hasDocWarranty && d.extractionResult) {
         const w = d.extractionResult.warranty;
@@ -194,10 +201,13 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
       return {
         id: d.id,
         fileName: d.fileName,
-        documentType: d.documentType,
+        documentType: effectiveType,
+        extractionResult: d.extractionResult,
         extractedWarrantyExcerpt: excerpt,
       };
-    })
+    }),
+    undefined,
+    activeWarranty
   );
   const activeServiceHistory = serviceHistory.filter((s) => s.productId === activeProductId);
 
@@ -249,7 +259,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
     setUserApprovedDraft(false);
 
     try {
-      const result = await runClaimCopilotApi({
+      const copilotPayload = {
         product: activeProduct,
         warranty: activeWarranty,
         reportedProblem,
@@ -265,7 +275,9 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
           extractedWarrantyExcerpt: d.extractedWarrantyExcerpt,
         })),
         serviceHistory: activeServiceHistory,
-      });
+      };
+      const rawResult = await runClaimCopilotApi(copilotPayload);
+      const result = sanitizeClaimAnalysis(rawResult, copilotPayload);
 
       setAnalysis(result);
       setClaimTitle(result.claim_draft.subject);

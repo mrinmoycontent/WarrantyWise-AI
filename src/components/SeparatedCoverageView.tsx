@@ -41,7 +41,7 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
     hasPolicyDocument === false ||
     (hasPolicyDocument === undefined &&
       unknown_information.some((u) =>
-        /\b(no official warranty policy|policy text has not been supplied|policy document has not been supplied|policy unavailable)\b/i.test(
+        /\b((official )?warranty policy|policy (terms|text|document|wording)\s+(has\s+)?not\s+(been\s+)?supplied|policy unavailable|entered manually)\b/i.test(
           `${u.item} ${u.impact_on_coverage}`
         )
       ));

@@ -181,7 +181,7 @@ export function buildProductSpecificRecommendedActions(
       safety.archetype === "thermal_or_microwave_appliance";
     if (
       !isMainsAppliance &&
-      /\b(circuit breaker|tripping breaker|damaged power cord|appliance casing|high-voltage capacitor|refrigerant)\b/.test(
+      /\b(circuit\s*breaker|tripping\s*breaker|breaker\s*trip|wall\s*outlet|wall\s*socket|mains\s*cord|mains\s*cable|mains\s*plug|power\s*cord|damaged\s*cord|appliance\s*casing|high-voltage\s*capacitor|refrigerant)\b/.test(
         lower
       )
     ) {
@@ -197,7 +197,7 @@ export function buildProductSpecificRecommendedActions(
         "could lead to disputed coverage under policy terms"
       )
       .replace(
-        /\bofficial rma number\b/gi,
+        /\b(mandatory rma|official rma number|rma number is required)\b/gi,
         "written provider instructions and any required reference number"
       );
   };
@@ -245,7 +245,7 @@ export function buildProductSpecificRecommendedActions(
       if (
         safety.archetype !== "wet_or_refrigerant_appliance" &&
         safety.archetype !== "thermal_or_microwave_appliance" &&
-        /\b(appliance casing|high-voltage capacitor|open appliance|circuit breaker|damaged power cord|refrigerant)\b/.test(
+        /\b(appliance\s*casing|high-voltage\s*capacitor|open\s*appliance|circuit\s*breaker|tripping\s*breaker|wall\s*outlet|wall\s*socket|mains\s*cord|power\s*cord|damaged\s*cord|refrigerant)\b/.test(
           lower
         )
       ) {

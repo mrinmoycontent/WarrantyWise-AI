@@ -242,6 +242,8 @@ function AppContent() {
             <ClaimHistoryView
               claims={claims}
               products={products}
+              warranties={warranties}
+              documents={documents}
               onNavigate={setCurrentView}
               onSelectProductForClaim={handleSelectProduct}
             />

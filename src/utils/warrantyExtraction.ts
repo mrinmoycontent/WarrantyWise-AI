@@ -18,6 +18,7 @@ import {
   isProofOfPurchaseType,
   isServiceDocumentType,
   normalizeDocumentType,
+  resolveEffectiveDocumentType,
 } from "./documentClassification.ts";
 
 export type EditableWarrantyType =
@@ -125,34 +126,48 @@ export function isWarrantyPolicyVerified(
 ): boolean {
   if (!warranty) return false;
   const docs = Array.isArray(productDocs) ? productDocs : [];
-  const hasPolicyDocRecord = docs.some((d) => isPolicyDocumentType(d.documentType));
+  const hasPolicyDocRecord = docs.some((d) =>
+    isPolicyDocumentType(resolveEffectiveDocumentType(d, warranty))
+  );
 
   if (hasPolicyDocRecord) return true;
 
   if (
     warranty.verificationStatus === "manual_unverified" ||
     warranty.verificationStatus === "extracted_from_invoice" ||
-    isProofOfPurchaseType(warranty.sourceDocumentType)
+    isProofOfPurchaseType(warranty.sourceDocumentType) ||
+    warranty.hasPolicyDocument === false
   ) {
     return false;
   }
 
-  if (warranty.hasPolicyDocument === false) {
-    return false;
-  }
-
-  if (warranty.policyDocumentId && docs.length > 0) {
-    const linkedDoc = docs.find((d) => d.id === warranty.policyDocumentId);
-    if (linkedDoc && isProofOfPurchaseType(linkedDoc.documentType)) {
+  if (docs.length > 0) {
+    const linkedDoc = warranty.policyDocumentId
+      ? docs.find((d) => d.id === warranty.policyDocumentId)
+      : undefined;
+    const refDoc = warranty.warrantyDocumentRef
+      ? docs.find(
+          (d) =>
+            d.fileName.trim().toLowerCase() === warranty.warrantyDocumentRef!.trim().toLowerCase()
+        )
+      : undefined;
+    if (
+      (linkedDoc && isProofOfPurchaseType(resolveEffectiveDocumentType(linkedDoc, warranty))) ||
+      (refDoc && isProofOfPurchaseType(resolveEffectiveDocumentType(refDoc, warranty)))
+    ) {
       return false;
     }
+    return Boolean(
+      warranty.hasPolicyDocument === true ||
+        (warranty.verificationStatus === "verified_policy" &&
+          Boolean(warranty.policyTermsExcerpt?.trim() || warranty.policyDocumentId))
+    );
   }
 
   return Boolean(
     warranty.hasPolicyDocument === true ||
       (warranty.verificationStatus === "verified_policy" &&
-        Boolean(warranty.policyTermsExcerpt?.trim() || warranty.policyDocumentId)) ||
-      (warranty.policyTermsExcerpt?.trim() && warranty.entrySource !== "manual")
+        Boolean(warranty.policyTermsExcerpt?.trim() || warranty.policyDocumentId))
   );
 }
 
