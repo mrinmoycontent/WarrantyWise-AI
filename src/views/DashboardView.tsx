@@ -21,10 +21,12 @@ import {
 import { StatCard } from "../components/StatCard.tsx";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
+import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 import type {
   ProductItem,
   WarrantyRecord,
+  UploadedDocument,
   ClaimRecord,
   NotificationRecord,
   UserProfile,
@@ -33,6 +35,7 @@ import type {
 interface DashboardViewProps {
   products: ProductItem[];
   warranties: WarrantyRecord[];
+  documents?: UploadedDocument[];
   claims: ClaimRecord[];
   notifications: NotificationRecord[];
   user: UserProfile;
@@ -43,6 +46,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   products,
   warranties,
+  documents = [],
   claims,
   notifications,
   user,
@@ -130,7 +134,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <StatCard
           label="Active Warranties"
           value={activeWarranties}
-          subtext="Full protection active"
+          subtext="Within recorded warranty dates"
           icon={ShieldCheck}
           variant="success"
           onClick={() => onNavigate("products")}
@@ -257,7 +261,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                      <StatusBadge status={product.status} size="sm" />
+                      <StatusBadge
+                        status={product.status}
+                        size="sm"
+                        policyVerified={isWarrantyPolicyVerified(
+                          warranty,
+                          documents.filter((d) => d.productId === product.id)
+                        )}
+                      />
                       <button
                         onClick={() => {
                           onSelectProduct(product);

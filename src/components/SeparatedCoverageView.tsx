@@ -272,7 +272,9 @@ export const SeparatedCoverageView: React.FC<SeparatedCoverageViewProps> = ({
                 </div>
               </div>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">
-                {potential_exclusions.length} Items To Clarify
+                {potential_exclusions.length === 0
+                  ? "0 Potential Exclusions Identified"
+                  : `${potential_exclusions.length} Items To Clarify`}
               </span>
             </div>
 

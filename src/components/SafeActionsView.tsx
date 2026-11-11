@@ -120,12 +120,12 @@ export const SafeActionsView: React.FC<SafeActionsViewProps> = ({
               </div>
             )}
 
-            {/* RMA Precondition Badge if present */}
+            {/* Provider Dispatch Precondition Badge if present */}
             {act.rma_dependent && (
               <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-start gap-2">
                 <PackageCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                 <div className="text-[11px] leading-relaxed">
-                  <strong className="font-semibold">RMA Prerequisite:</strong> Do not dispatch unit for return or repair until provider officially issues an RMA number and shipping instructions.
+                  <strong className="font-semibold">Dispatch Prerequisite:</strong> Wait for written provider-approved inspection, collection, or return instructions — along with any reference number required by that provider — before dispatching the product.
                 </div>
               </div>
             )}

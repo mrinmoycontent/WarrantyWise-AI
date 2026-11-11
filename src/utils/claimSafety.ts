@@ -39,7 +39,11 @@ export function classifyProductSafetyArchetype(
 ): ProductSafetyArchetype {
   const haystack = `${category || ""} ${productName || ""}`.toLowerCase();
 
-  if (/\b(phone|smartphone|iphone|galaxy s|galaxy z|pixel|oneplus|mobile|tablet|ipad|smartwatch|watch|earbud|airpod|wearable|handset)\b/.test(haystack)) {
+  if (
+    /\b(phone|smartphone|mobile\s*phone|cell\s*phone|handset|iphone|galaxy(?:\s*[a-z]*\d+|\s+fold|\s+flip|\s+note)?|pixel(?:\s*\d+[a-z]*)?|oneplus|xiaomi|redmi|poco|vivo|oppo|realme|nothing\s*phone|motorola|moto\s*[a-z0-9]+|tablet|ipad|smartwatch|watch|wearable|earbud|airpod|earphone)\b/.test(
+      haystack
+    )
+  ) {
     return "mobile_handheld";
   }
   if (/\b(laptop|macbook|notebook|desktop|computer|pc|workstation|gaming console|playstation|xbox|router|modem|mouse|keyboard|ssd|monitor)\b/.test(haystack)) {
@@ -62,33 +66,42 @@ export function classifyProductSafetyArchetype(
 
 /**
  * Generates product-category- and defect-appropriate safety guidance without
- * relying on a generic appliance template or absolute warranty-voiding claims.
+ * relying on a generic appliance template, irrelevant electrical breaker rules
+ * on mobile devices, or absolute warranty-voiding claims.
  */
 export function buildProductSafetySummary(ctx: SafetyGuidanceContext): ProductSafetySummary {
   const archetype = classifyProductSafetyArchetype(ctx.category, ctx.productName);
+  const productText = `${ctx.category || ""} ${ctx.productName || ""}`.toLowerCase();
   const issueText = `${ctx.reportedProblem || ""} ${(ctx.symptoms || []).join(" ")} ${ctx.physicalDamage || ""}`.toLowerCase();
 
-  const hasBatteryThermalRisk = /\b(swell|bulg|overheat|hot|burn|smoke|spark|battery|charging|charge port|short circuit|flame)\b/.test(issueText);
+  const hasBatteryThermalRisk = /\b(swell|bulg|overheat|hot|burn|smoke|spark|battery|short circuit|flame)\b/.test(issueText);
+  const hasChargingPortRisk = /\b(charg|usb|cable|port|adapter|battery)\b/.test(issueText);
   const hasLeakRisk = /\b(leak|water|moisture|frost|ice|drain|condensation)\b/.test(issueText);
   const hasDisplayOrGlassRisk = /\b(crack|shatter|screen|flicker|line|display|dead pixel|green line|touch)\b/.test(issueText);
-  const hasPowerRisk = /\b(won't turn on|no power|trip|breaker|shock|buzz|spark|power supply)\b/.test(issueText);
+  const isMainsAppliance =
+    archetype === "wet_or_refrigerant_appliance" ||
+    archetype === "thermal_or_microwave_appliance" ||
+    (archetype === "display_or_audio" &&
+      !/\b(headphone|earbud|airpod|portable|bluetooth speaker|wireless)\b/.test(productText));
+  const hasMainsElectricalRisk =
+    isMainsAppliance && /\b(trip|breaker|mains|wall socket|cord|outlet|voltage|shock|spark)\b/.test(issueText);
 
   let categoryLabel = "General Product Safety";
   let handlingBullet =
-    "Follow the manufacturer's user manual and avoid invasive internal disassembly before service review; document visible serial numbers and symptoms with clear photos or video.";
+    "Follow the manufacturer's user manual and avoid invasive disassembly before service review; document visible serial numbers and symptoms with clear photos or video.";
 
   switch (archetype) {
     case "mobile_handheld":
       categoryLabel = "Mobile Device & Battery Precautions";
       handlingBullet = hasBatteryThermalRisk
-        ? "If the device is unusually hot, swollen, or emitting odor, stop charging immediately, power it off if safe, and place it on a non-flammable surface away from heat; never puncture or press on a lithium battery or pry open sealed housing."
-        : "Back up personal data, record the IMEI/serial number and external condition before service, and avoid prying open adhesive screens or sealed frames so the device remains intact for provider inspection.";
+        ? "If the device feels unusually hot, swollen, or emits odor, unplug USB cables immediately, power it down if safe, and place it on a non-flammable surface away from heat; never puncture or press on a lithium battery or pry open the sealed housing."
+        : "Back up personal data cleanly, record the IMEI or serial number and external condition before handover, and avoid prying open adhesive glass or sealed frames so the handset stays intact for provider inspection.";
       break;
     case "computing":
       categoryLabel = "Computing & Electronics Precautions";
       handlingBullet = hasBatteryThermalRisk
-        ? "Disconnect the AC charger, power down the computer if hot or battery-swollen, and avoid opening sealed battery modules; preserve data via encrypted backup before authorized service intake."
-        : "Back up your data and note system serial numbers and error logs; avoid breaking tamper-sensitive internal seals or probing power-delivery circuits—use provider-approved diagnostics first.";
+        ? "Disconnect the charger, power down the computer if hot or battery-swollen, and avoid opening sealed battery modules; back up important files before service intake."
+        : "Back up important data and note system serial numbers and error messages; avoid breaking tamper-sensitive internal seals and follow provider-approved diagnostics first.";
       break;
     case "thermal_or_microwave_appliance":
       categoryLabel = "Heating & Kitchen Appliance Precautions";
@@ -103,32 +116,41 @@ export function buildProductSafetySummary(ctx: SafetyGuidanceContext): ProductSa
     case "small_motor_appliance":
       categoryLabel = "Motorized Appliance & Tool Precautions";
       handlingBullet =
-        "Disconnect the power cord or remove removable battery packs before checking external intake vents, filters, or blades for obstructions; avoid opening sealed motor housings.";
+        "Disconnect the power supply or remove removable battery packs before checking external intake vents, filters, or blades for obstructions; avoid opening sealed motor housings.";
       break;
     case "display_or_audio":
       categoryLabel = "Display & Audio Equipment Precautions";
-      handlingBullet =
-        "Switch off and unplug from AC mains if electrical hum, flicker, or burning odor occurs; never open rear television/display panels or apply harsh solvents to coated screens.";
+      handlingBullet = isMainsAppliance
+        ? "Switch off and unplug from AC mains if electrical hum, flicker, or burning odor occurs; never open rear display enclosures or apply harsh solvents to coated screens."
+        : "Power off the device, avoid twisting hinges or opening sealed housings, and document audio or connection symptoms with a brief video before service review.";
       break;
   }
 
   let defectBullet: string | undefined;
-  if (hasBatteryThermalRisk && archetype !== "mobile_handheld" && archetype !== "computing") {
+  if (archetype === "mobile_handheld") {
+    if (hasChargingPortRisk && !hasBatteryThermalRisk) {
+      defectBullet =
+        "Charging & Port Precaution: Stop using any questionable cables or fast chargers, inspect the charging port visually only (never insert metal pins), and photograph any visible connector wear.";
+    } else if (hasLeakRisk) {
+      defectBullet =
+        "Moisture Precaution: Keep the phone powered off and unplugged, dry external surfaces gently without applying high heat, and preserve liquid-indicator condition for inspection.";
+    } else if (hasDisplayOrGlassRisk) {
+      defectBullet =
+        "Display Inspection Precaution: Capture well-lit photos of the screen from multiple angles before submission showing external glass condition and defect visibility.";
+    }
+  } else if (hasBatteryThermalRisk && archetype !== "computing") {
     defectBullet =
-      "Thermal/Power Hazard Reported: Disconnect power immediately if overheating, smoke, or sparks occur, and report this safety symptom prominently to support.";
-  } else if (hasLeakRisk) {
+      "Thermal / Safety Precaution: Disconnect power immediately if overheating, smoke, or sparks occur, and highlight this safety symptom when contacting support.";
+  } else if (hasLeakRisk && isMainsAppliance) {
     defectBullet =
-      "Liquid/Leak Precaution: Keep pooled water away from wall sockets and unplug only if dry and safe at the breaker.";
-  } else if (hasPowerRisk && archetype !== "mobile_handheld") {
+      "Liquid / Leak Precaution: Keep pooled water away from wall sockets and turn off supply valves or power only if safe to reach.";
+  } else if (hasMainsElectricalRisk) {
     defectBullet =
-      "Electrical Fault Precaution: Avoid repeatedly cycling a tripping circuit breaker or using damaged power cords.";
-  } else if (hasDisplayOrGlassRisk && archetype === "mobile_handheld") {
-    defectBullet =
-      "Display Inspection Precaution: Capture well-lit photos of the display from multiple angles showing any absence of external impact cracks.";
+      "Mains Electrical Precaution: Avoid repeatedly resetting a tripping wall breaker or using frayed mains cords; have qualified provider service inspect the unit.";
   }
 
   const returnBullet =
-    "Obtain official provider-approved diagnostic steps and written return, drop-off, or collection instructions (such as an RMA/case number) before shipping or handing over the product.";
+    "Wait for written provider-approved inspection, collection, or return instructions — along with any reference or authorization number required by that provider — before dispatching the product.";
 
   return {
     archetype,
@@ -140,8 +162,8 @@ export function buildProductSafetySummary(ctx: SafetyGuidanceContext): ProductSa
 }
 
 /**
- * Replaces any absolute "unauthorized repairs void warranty" claims with accurate,
- * non-absolute provider-procedure guidance, and builds dynamic safety actions.
+ * Filters out irrelevant mains-appliance/breaker guidance for handheld or battery
+ * electronics and removes absolute warranty-voiding claims or mandatory-RMA phrasing.
  */
 export function buildProductSpecificRecommendedActions(
   ctx: SafetyGuidanceContext,
@@ -153,16 +175,37 @@ export function buildProductSpecificRecommendedActions(
   const cleanPrecaution = (text?: string): string => {
     const t = String(text || "").trim();
     if (!t) return safety.handlingBullet;
-    // Strip absolute legal generalizations claiming every unauthorized repair automatically voids coverage
+    const lower = t.toLowerCase();
+    const isMainsAppliance =
+      safety.archetype === "wet_or_refrigerant_appliance" ||
+      safety.archetype === "thermal_or_microwave_appliance";
+    if (
+      !isMainsAppliance &&
+      /\b(circuit breaker|tripping breaker|damaged power cord|appliance casing|high-voltage capacitor|refrigerant)\b/.test(
+        lower
+      )
+    ) {
+      return safety.handlingBullet;
+    }
     return t
-      .replace(/\bunauthorized repairs?\s+(?:always|automatically)?\s*void(?:s)?\s+(?:the\s+|manufacturer\s+|your\s+)?warrant(?:y|ies)\b/gi, "follow provider-approved service procedures so coverage eligibility is not disputed")
-      .replace(/\bvoid(?:s|ing)?\s+(?:the\s+|manufacturer\s+|your\s+)?warrant(?:y|ies)\b/gi, "could lead to disputed coverage under policy terms");
+      .replace(
+        /\bunauthorized repairs?\s+(?:always|automatically)?\s*void(?:s)?\s+(?:the\s+|manufacturer\s+|your\s+)?warrant(?:y|ies)\b/gi,
+        "follow provider-approved service procedures so coverage eligibility is not disputed"
+      )
+      .replace(
+        /\bvoid(?:s|ing)?\s+(?:the\s+|manufacturer\s+|your\s+)?warrant(?:y|ies)\b/gi,
+        "could lead to disputed coverage under policy terms"
+      )
+      .replace(
+        /\bofficial rma number\b/gi,
+        "written provider instructions and any required reference number"
+      );
   };
 
   const step1Desc =
     ctx.hasPolicyDocument
-      ? "Confirm the model, serial number, purchase date, and relevant written policy terms, and take clear photos/videos showing the defect and overall external condition."
-      : "Confirm the model, serial number, purchase date, and proof of purchase, and take clear photos/videos showing the defect and overall external condition before handling.";
+      ? "Confirm the model, serial number, purchase date, and relevant written policy terms, and capture clear non-invasive photos or video of the defect and external condition."
+      : "Confirm the model, serial number, purchase date, and proof of purchase, and capture clear non-invasive photos or video of the defect and external condition before handling.";
 
   actions.push({
     step: 1,
@@ -178,7 +221,7 @@ export function buildProductSpecificRecommendedActions(
       step: 2,
       title: `Follow ${ctx.provider ? `${ctx.provider} ` : "provider-"}approved support & diagnostic steps`,
       description:
-        "Contact official support through verified channels in your warranty document or manufacturer site, citing your serial number and defect timeline.",
+        "Contact official support through verified channels in your warranty document or manufacturer site, sharing your serial number and defect timeline.",
       urgency: "standard",
       safety_precaution: safety.handlingBullet,
       rma_dependent: false,
@@ -186,20 +229,26 @@ export function buildProductSpecificRecommendedActions(
   } else {
     actions.push({
       step: 2,
-      title: `Request official written warranty terms & approved diagnostic options`,
-      description: `Contact ${ctx.provider || "the manufacturer or seller"}'s official support channel to obtain the written warranty policy for this exact model and region and confirm approved inspection options.`,
+      title: "Request official written warranty terms & approved diagnostic options",
+      description: `Contact ${ctx.provider || "the manufacturer or seller"}'s official support channel to obtain written warranty terms for this exact model and region and confirm approved inspection steps.`,
       urgency: "standard",
       safety_precaution: safety.handlingBullet,
       rma_dependent: false,
     });
   }
 
-  // Include at most 1 helpful, sanitized product-specific model action if distinct from step 1/2/dispatch
+  // Include at most 1 relevant, non-redundant model action filtered cleanly by archetype
   if (Array.isArray(modelActions)) {
     for (const candidate of modelActions) {
       if (!candidate?.title || !candidate?.description) continue;
-      const lower = `${candidate.title} ${candidate.description}`.toLowerCase();
-      if (/\bappliance casing|high-voltage capacitor|open appliance\b/.test(lower) && safety.archetype !== "wet_or_refrigerant_appliance" && safety.archetype !== "thermal_or_microwave_appliance") {
+      const lower = `${candidate.title} ${candidate.description} ${candidate.safety_precaution || ""}`.toLowerCase();
+      if (
+        safety.archetype !== "wet_or_refrigerant_appliance" &&
+        safety.archetype !== "thermal_or_microwave_appliance" &&
+        /\b(appliance casing|high-voltage capacitor|open appliance|circuit breaker|damaged power cord|refrigerant)\b/.test(
+          lower
+        )
+      ) {
         continue;
       }
       if (/\brma\b|return|ship|dispatch|collection instruction/.test(lower)) continue;
@@ -220,9 +269,9 @@ export function buildProductSpecificRecommendedActions(
 
   actions.push({
     step: actions.length + 1,
-    title: "Await written return, drop-off, or collection instructions",
+    title: "Await written provider inspection, collection, or return instructions",
     description:
-      "Ask the provider for written inspection, collection, drop-off, or RMA instructions before dispatching the product or authorizing chargeable third-party work.",
+      "Request written provider-approved inspection, drop-off, collection, or return instructions — and any reference number required by that provider — before dispatching the product.",
     urgency: "standard",
     safety_precaution: safety.returnBullet,
     rma_dependent: true,

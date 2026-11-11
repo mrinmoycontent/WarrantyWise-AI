@@ -34,7 +34,11 @@ import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { formatProductDisplayName } from "../utils/productFormat.ts";
 import { classifySupportingDocuments, isPolicyDocumentType } from "../utils/documentClassification.ts";
-import { buildPolicyTermsExcerpt, hasExtractedWarrantyInfo } from "../utils/warrantyExtraction.ts";
+import {
+  buildPolicyTermsExcerpt,
+  hasExtractedWarrantyInfo,
+  isWarrantyPolicyVerified,
+} from "../utils/warrantyExtraction.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -562,18 +566,22 @@ Review and approve the editable letter before external use. Warranty decisions r
                   S/N: <span className="font-mono font-semibold text-slate-800">{activeProduct.serialNumber || "Not provided"}</span>
                 </span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
-                <StatusBadge status={activeProduct.status} size="sm" />
+                <StatusBadge
+                  status={activeProduct.status}
+                  size="sm"
+                  policyVerified={isWarrantyPolicyVerified(activeWarranty, activeDocumentsRaw)}
+                />
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>
                   Warranty:{" "}
                   <span className="font-semibold text-slate-800">
                     {activeWarranty
                       ? `${activeWarranty.provider || "Recorded"}${
-                          activeWarranty.verificationStatus === "manual_unverified"
-                            ? " (Manual — Unverified)"
-                            : activeWarranty.verificationStatus === "extracted_from_invoice" || !activeWarranty.hasPolicyDocument && !activeWarranty.policyTermsExcerpt
-                            ? " (No Policy Doc)"
-                            : ""
+                          isWarrantyPolicyVerified(activeWarranty, activeDocumentsRaw)
+                            ? ""
+                            : activeWarranty.verificationStatus === "manual_unverified"
+                            ? " (Manual — Policy Unverified)"
+                            : " (Policy Unverified)"
                         }`
                       : "Pending / Not attached"}
                   </span>
@@ -728,11 +736,7 @@ Review and approve the editable letter before external use. Warranty decisions r
               </div>
               <SeparatedCoverageView
                 coverageAssessment={analysis.coverage_assessment}
-                hasPolicyDocument={Boolean(
-                  activeWarranty?.hasPolicyDocument ||
-                    activeWarranty?.policyTermsExcerpt ||
-                    classifiedActiveDocs.some((d) => d.role === "warranty_policy")
-                )}
+                hasPolicyDocument={isWarrantyPolicyVerified(activeWarranty, activeDocumentsRaw)}
               />
             </div>
           )}
@@ -757,7 +761,7 @@ Review and approve the editable letter before external use. Warranty decisions r
                 Requirement 4
               </span>
               <h3 className="text-lg font-bold text-slate-950">
-                Safety & RMA Next Actions
+                Safe Next Actions & Dispatch Guidance
               </h3>
             </div>
             <SafeActionsView

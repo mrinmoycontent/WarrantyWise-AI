@@ -176,6 +176,7 @@ function AppContent() {
             <DashboardView
               products={products}
               warranties={warranties}
+              documents={documents}
               claims={claims}
               notifications={notifications}
               user={user}
@@ -231,6 +232,7 @@ function AppContent() {
             <WarrantyIntelView
               products={products}
               warranties={warranties}
+              documents={documents}
               onNavigate={setCurrentView}
               onSelectProductForClaim={handleSelectProduct}
             />

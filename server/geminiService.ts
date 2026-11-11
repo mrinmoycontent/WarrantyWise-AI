@@ -758,8 +758,8 @@ const claimCopilotSchema = {
           title: { type: Type.STRING },
           description: { type: Type.STRING },
           urgency: { type: Type.STRING, description: "immediate, standard, or optional" },
-          safety_precaution: { type: Type.STRING, description: "Safe handling instruction - never advise opening appliance or unsafe electrical testing" },
-          rma_dependent: { type: Type.BOOLEAN, description: "True if action requires waiting for provider RMA authorization prior to return shipping" },
+          safety_precaution: { type: Type.STRING, description: "Safe, non-invasive handling instruction tailored to product category and defect" },
+          rma_dependent: { type: Type.BOOLEAN, description: "True if action requires waiting for written provider-approved inspection, collection, or return instructions (and any provider-required reference number) before dispatch" },
         },
         required: ["step", "title", "description", "urgency"],
       },
@@ -898,6 +898,15 @@ function resolvePolicyAndInvoiceContext(request: ClaimCopilotRequest) {
   const warrDocType = warranty?.sourceDocumentType
     ? normalizeDocumentType(warranty.sourceDocumentType)
     : undefined;
+  const policyIdMatchesPurchaseDoc = Boolean(
+    warranty?.policyDocumentId && purchaseDocs.some((d) => d.id === warranty.policyDocumentId)
+  );
+  const policyRefMatchesPurchaseDoc = Boolean(
+    warranty?.warrantyDocumentRef &&
+      purchaseDocs.some(
+        (d) => d.fileName.toLowerCase() === warranty.warrantyDocumentRef!.trim().toLowerCase()
+      )
+  );
   const isManualWarranty =
     Boolean(warranty) &&
     (warranty?.verificationStatus === "manual_unverified" ||
@@ -905,19 +914,23 @@ function resolvePolicyAndInvoiceContext(request: ClaimCopilotRequest) {
   const isInvoiceWarranty =
     Boolean(warranty) &&
     !isManualWarranty &&
+    policyDocs.length === 0 &&
     (warranty?.verificationStatus === "extracted_from_invoice" ||
       isProofOfPurchaseType(warrDocType) ||
-      (!warranty?.hasPolicyDocument && policyDocs.length === 0 && purchaseDocs.length > 0 && Boolean(warranty?.sourceDocumentId)));
+      policyIdMatchesPurchaseDoc ||
+      policyRefMatchesPurchaseDoc ||
+      (!warranty?.hasPolicyDocument && purchaseDocs.length > 0 && Boolean(warranty?.sourceDocumentId || warranty?.policyDocumentId)));
 
   const hasVerifiedPolicyDocument =
     policyDocs.length > 0 ||
-    Boolean(warranty?.hasPolicyDocument) ||
-    Boolean(
-      (warranty?.policyTermsExcerpt || "").trim() &&
-        !isManualWarranty &&
-        !isInvoiceWarranty &&
-        !isProofOfPurchaseType(warrDocType)
-    );
+    (!policyIdMatchesPurchaseDoc &&
+      !policyRefMatchesPurchaseDoc &&
+      !isInvoiceWarranty &&
+      !isManualWarranty &&
+      (Boolean(warranty?.hasPolicyDocument) ||
+        Boolean(
+          (warranty?.policyTermsExcerpt || "").trim() && !isProofOfPurchaseType(warrDocType)
+        )));
 
   const policyDocExcerpts = policyDocs
     .map((d) => d.extractedWarrantyExcerpt || "")
@@ -991,8 +1004,8 @@ STRICT INSTRUCTION SET:
    - Classify each item strictly as: 'provided', 'missing_and_required' (ONLY if explicitly mandated in an attached verified warranty policy document), 'recommended' (helpful but not policy-mandated), or 'not_applicable'.
    - Keep 'recommended' and 'missing_and_required' strictly distinct.
 4. PRODUCT- & DEFECT-SPECIFIC SAFE ACTIONS:
-   - Tailor safety precautions specifically to the product category (${request.product.category || request.product.name}) and reported defect.
-   - Never make absolute claims that any third-party/unauthorized repair automatically voids coverage; recommend provider-approved procedures and obtaining written return/collection instructions before dispatch.
+   - Tailor safety precautions strictly to the product category (${request.product.category || request.product.name}) and reported defect (never apply mains-appliance/breaker precautions to handhelds/laptops).
+   - Never make absolute claims that any third-party/unauthorized repair automatically voids coverage; recommend provider-approved procedures and waiting for written inspection, collection, or return instructions (and any provider-required reference number) before dispatch.
 5. FINAL ASSESSMENT:
    - Set requires_human_verification: true whenever policy text is absent, potential exclusions require facts, or eligibility needs provider confirmation.`;
 
@@ -1486,6 +1499,83 @@ function deduplicateStringsByMeaning(items: string[]): string[] {
   return result;
 }
 
+const SYMPTOM_STOPWORDS = new Set([
+  "the", "a", "an", "and", "or", "is", "are", "was", "were", "in", "on", "at", "for",
+  "to", "of", "with", "during", "under", "from", "by", "be", "has", "have", "it",
+  "this", "that", "device", "unit", "product", "issue", "problem", "symptom", "use",
+]);
+
+function extractSymptomConcepts(text: string): Set<string> {
+  const lower = text.toLowerCase();
+  const concepts = new Set<string>();
+  if (/\b(won'?t\s+turn\s+on|will\s+not\s+turn\s+on|not\s+turning\s+on|won'?t\s+power\s+on|does\s+not\s+turn\s+on|no\s+power|not\s+booting|won'?t\s+boot)\b/.test(lower)) {
+    concepts.add("__power_on__");
+  }
+  if (/\b(flicker|flickering|flickers|display\s+lines?|screen\s+lines?|green\s+line|vertical\s+line|display\s+glitch)\b/.test(lower)) {
+    concepts.add("__display_flicker__");
+  }
+  if (/\b(battery\s+drains?|draining\s+(fast|quickly)|rapid\s+battery\s+drain|battery\s+lasts?\s+(under|less)|battery\s+dies)\b/.test(lower)) {
+    concepts.add("__battery_drain__");
+  }
+  if (/\b(overheat|overheating|overheats|thermal\s+throttl|gets\s+hot|runs\s+hot|excessive\s+heat)\b/.test(lower)) {
+    concepts.add("__overheating__");
+  }
+  if (/\b(shut\s*down|shuts\s+off|shutting\s+off|cuts\s+off|cutting\s+off|random\s+restart|powers\s+off)\b/.test(lower)) {
+    concepts.add("__shutdown__");
+  }
+  if (/\b(charg(e|ing)\s+port|loose\s+(port|connection|cable)|won'?t\s+charge|not\s+charging|intermittent\s+charg)\b/.test(lower)) {
+    concepts.add("__charging_port__");
+  }
+  if (/\b(buzz|buzzing|rattl|whin|grinding|clicking\s+noise|unusual\s+noise|loud\s+noise)\b/.test(lower)) {
+    concepts.add("__abnormal_noise__");
+  }
+  if (/\b(stutter|motor\s+cut|impeller|compressor)\b/.test(lower)) {
+    concepts.add("__motor__");
+  }
+  return concepts;
+}
+
+function stemSymptomToken(tok: string): string {
+  return tok
+    .replace(/ing$/, "")
+    .replace(/ed$/, "")
+    .replace(/es$/, "")
+    .replace(/s$/, "");
+}
+
+function areSymptomsSemanticallySame(primaryText: string, candidateText: string): boolean {
+  const normA = normalizeTextKey(primaryText);
+  const normB = normalizeTextKey(candidateText);
+  if (!normA || !normB) return false;
+  if (normA === normB || (normB.length >= 6 && normA.includes(normB))) return true;
+
+  const conceptsA = extractSymptomConcepts(primaryText);
+  const conceptsB = extractSymptomConcepts(candidateText);
+  for (const c of conceptsB) {
+    if (conceptsA.has(c)) return true;
+  }
+
+  const tokensA = new Set(
+    normA
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !SYMPTOM_STOPWORDS.has(t))
+      .map(stemSymptomToken)
+  );
+  const tokensB = normB
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !SYMPTOM_STOPWORDS.has(t))
+    .map(stemSymptomToken);
+  if (tokensB.length === 0) return false;
+  const matched = tokensB.filter((t) => tokensA.has(t)).length;
+  return matched >= 2 && matched / tokensB.length >= 0.55;
+}
+
+function isPolicyGapText(text: string): boolean {
+  return /\b(warranty policy|policy terms|policy text|policy document|warranty booklet|warranty card|warranty terms|written terms|terms and conditions|exclusions?)\b/i.test(
+    text
+  );
+}
+
 /**
  * Sanitizes and validates claim copilot analysis cleanly across invoices, warranty documents, and manual entries.
  */
@@ -1666,8 +1756,8 @@ export function sanitizeClaimAnalysis(
     if (!key || seenUnknownKeys.has(key)) return;
     const isPolicyDup =
       !containsPolicyText &&
-      /\b(policy text|policy document|warranty booklet|warranty card|warranty terms|exclusion)\b/i.test(title) &&
-      unknownInformation.some((u) => /\b(policy|booklet|terms|exclusions)\b/i.test(u.item));
+      isPolicyGapText(title) &&
+      unknownInformation.some((u) => isPolicyGapText(u.item));
     if (isPolicyDup) return;
     seenUnknownKeys.add(key);
     unknownInformation.push(item);
@@ -1676,15 +1766,15 @@ export function sanitizeClaimAnalysis(
   if (!containsPolicyText) {
     if (isManualWarranty) {
       pushUnknown({
-        item: "Warranty details were entered manually; no official warranty policy document has been supplied.",
+        item: "Warranty policy terms not supplied (details entered manually).",
         impact_on_coverage:
-          "Manually entered warranty dates or notes are not verified policy evidence. Official coverage clauses and exclusions cannot be confirmed without policy documentation.",
+          "Manually entered warranty dates or notes are not verified policy evidence. Official coverage clauses and exclusions cannot be confirmed without a policy document.",
         suggested_clarification:
           "Upload the official warranty card or policy booklet, or request written warranty terms from the provider.",
       });
     } else if (isInvoiceWarranty) {
       pushUnknown({
-        item: "Official warranty policy document has not been supplied (only purchase invoice warranty info is available).",
+        item: "Official warranty policy terms not supplied (only purchase invoice warranty info is available).",
         impact_on_coverage:
           "A purchase invoice establishes purchase and basic printed terms, but full written coverage clauses and exclusions remain unavailable until policy documentation is provided.",
         suggested_clarification:
@@ -1692,7 +1782,7 @@ export function sanitizeClaimAnalysis(
       });
     } else {
       pushUnknown({
-        item: "The full warranty policy document has not been supplied.",
+        item: "Official warranty policy terms not supplied.",
         impact_on_coverage:
           "Coverage clauses, claim conditions, and applicable exclusions cannot be confirmed without policy terms.",
         suggested_clarification:
@@ -1757,7 +1847,7 @@ export function sanitizeClaimAnalysis(
       {
         item: `Proof of purchase (${purchaseDocs.map((d) => d.fileName).join(", ")})`,
         status: "provided",
-        reason: `Provided as ${purchaseDocs.map((d) => d.roleLabel).join(", ")}. Verifies purchase details${isInvoiceWarranty ? " and explicitly printed warranty summary (not a full policy handbook)" : ""}.`,
+        reason: `Provided as ${purchaseDocs.map((d) => d.roleLabel).join(", ")}. Verifies purchase details${isInvoiceWarranty ? " and explicitly printed invoice summary" : ""} only; not an attached manufacturer warranty policy.`,
         required_by_policy: false,
       },
       "purchase_proof"
@@ -1856,12 +1946,12 @@ export function sanitizeClaimAnalysis(
       {
         item: policyDocs.length > 0
           ? `Warranty policy document (${policyDocs.map((d) => d.fileName).join(", ")})`
-          : "Official warranty policy document (card, booklet, or written terms)",
+          : "Manufacturer warranty policy document (card, booklet, or written terms)",
         status: "recommended",
         reason:
           policyDocs.length > 0
             ? `Policy document filename attached (${policySourceName}), though full clause text excerpt is not stored yet.`
-            : "Recommended to verify official coverage clauses, exclusions, and mandatory claim steps.",
+            : "Not provided. Recommended to verify official coverage clauses, exclusions, and claim procedures.",
         required_by_policy: false,
       },
       "policy_document"
@@ -1905,23 +1995,19 @@ export function sanitizeClaimAnalysis(
     "defect_media"
   );
 
-  // Deduplicate symptoms and prevent repeating reportedProblem text in symptom bullets
+  // Deduplicate symptoms semantically against reportedProblem and against other selected symptoms
   const cleanedPrimaryIssue = String(request.reportedProblem || "").trim();
-  const normalizedPrimaryIssue = normalizeTextKey(cleanedPrimaryIssue);
   const uniqueSymptoms: string[] = [];
   for (const sym of Array.isArray(request.symptoms) ? request.symptoms : []) {
     const cleanSym = String(sym || "").trim();
-    const normSym = normalizeTextKey(cleanSym);
-    if (!cleanSym || !normSym) continue;
-    if (
-      normalizedPrimaryIssue === normSym ||
-      (normSym.length >= 6 && normalizedPrimaryIssue.includes(normSym))
-    ) {
+    if (!cleanSym) continue;
+    if (cleanedPrimaryIssue && areSymptomsSemanticallySame(cleanedPrimaryIssue, cleanSym)) {
       continue;
     }
-    if (!uniqueSymptoms.some((existing) => normalizeTextKey(existing) === normSym)) {
-      uniqueSymptoms.push(cleanSym);
+    if (uniqueSymptoms.some((existing) => areSymptomsSemanticallySame(existing, cleanSym))) {
+      continue;
     }
+    uniqueSymptoms.push(cleanSym);
   }
 
   const displayTitle = formatProductTitle(request.product.brand, request.product.name);
@@ -1963,20 +2049,18 @@ export function sanitizeClaimAnalysis(
     return `- ${c.document_name}${pagePart}: "${c.exact_supporting_text}"`;
   });
 
-  if (classifiedDocs.length > 0 || policyCitationLines.length > 0) {
-    claimBodyLines.push("", "Supporting documents attached (listed once with document classification):");
-    if (purchaseDocs.length > 0) {
-      claimBodyLines.push(`- Proof of purchase: ${purchaseDocs.map((d) => d.fileName).join(", ")}`);
-    }
-    if (policyDocs.length > 0) {
-      claimBodyLines.push(`- Warranty policy document: ${policyDocs.map((d) => d.fileName).join(", ")}`);
-    }
-    if (serviceDocs.length > 0) {
-      claimBodyLines.push(`- Service / diagnostic record: ${serviceDocs.map((d) => d.fileName).join(", ")}`);
-    }
-    if (policyCitationLines.length > 0) {
-      claimBodyLines.push("Referenced warranty policy wording:", ...policyCitationLines);
-    }
+  claimBodyLines.push("", "Supporting documents referenced:");
+  claimBodyLines.push(
+    `- Proof of purchase: ${purchaseDocs.length > 0 ? purchaseDocs.map((d) => d.fileName).join(", ") : "Not Provided"}`
+  );
+  claimBodyLines.push(
+    `- Warranty policy document: ${policyDocs.length > 0 ? policyDocs.map((d) => d.fileName).join(", ") : "Not Provided"}`
+  );
+  if (serviceDocs.length > 0) {
+    claimBodyLines.push(`- Service / diagnostic record: ${serviceDocs.map((d) => d.fileName).join(", ")}`);
+  }
+  if (policyCitationLines.length > 0) {
+    claimBodyLines.push("Referenced warranty policy wording:", ...policyCitationLines);
   }
 
   if (!containsPolicyText) {
@@ -1988,7 +2072,7 @@ export function sanitizeClaimAnalysis(
 
   claimBodyLines.push(
     "",
-    "Please confirm the applicable written warranty terms, advise on provider-approved assessment steps, and send written return, drop-off, or collection instructions before I dispatch the product.",
+    "Please confirm the applicable written warranty terms, advise on provider-approved assessment steps, and send written inspection, collection, or return instructions (along with any reference number required by your service team) before I dispatch the product.",
     "",
     "Regards,",
     "Customer"
@@ -2022,7 +2106,14 @@ export function sanitizeClaimAnalysis(
   const consolidatedMissingInfo = deduplicateStringsByMeaning([
     ...unknownInformation.map((u) => u.item),
     ...(Array.isArray(analysis.missing_information)
-      ? analysis.missing_information.filter((m) => !isFalseGapText(String(m || "")))
+      ? analysis.missing_information.filter((m) => {
+          const s = String(m || "");
+          if (isFalseGapText(s)) return false;
+          if (!containsPolicyText && isPolicyGapText(s) && unknownInformation.some((u) => isPolicyGapText(u.item))) {
+            return false;
+          }
+          return true;
+        })
       : []),
   ]);
 
@@ -2036,7 +2127,7 @@ export function sanitizeClaimAnalysis(
     recommended_actions: safeActions,
     requires_human_verification: true,
     human_verification_reasons: deduplicateStringsByMeaning([
-      "Confirm the applicable written warranty terms and obtain official provider inspection/RMA instructions before dispatch.",
+      "Confirm the applicable written warranty terms and obtain written provider-approved inspection, collection, or return instructions (including any required reference number) before dispatch.",
       ...(!containsPolicyText ? ["Attach or obtain the manufacturer warranty policy document to verify defect terms and exclusions."] : []),
     ]),
   };

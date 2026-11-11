@@ -9,15 +9,28 @@ import type { WarrantyStatus, ClaimStatus, WarrantyValidity } from "../types/war
 interface StatusBadgeProps {
   status: WarrantyStatus | ClaimStatus | WarrantyValidity | string;
   size?: "sm" | "md";
+  policyVerified?: boolean;
 }
 
-export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, size = "md" }) => {
+export const StatusBadge: React.FC<StatusBadgeProps> = ({
+  status,
+  size = "md",
+  policyVerified = true,
+}) => {
   const sizeClass = size === "sm" ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-xs";
 
   switch (status) {
     // Warranty statuses
     case "active":
     case "valid":
+      if (!policyVerified) {
+        return (
+          <span className={`inline-flex items-center font-medium rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 ${sizeClass}`}>
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>
+            Warranty Period Active — Policy Unverified
+          </span>
+        );
+      }
       return (
         <span className={`inline-flex items-center font-medium rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/60 ${sizeClass}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5"></span>

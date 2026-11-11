@@ -48,6 +48,7 @@ import {
   isPolicyDocumentType,
   isProofOfPurchaseType,
 } from "../utils/documentClassification.ts";
+import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -749,7 +750,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono truncate max-w-[150px]">
                           {p.category}
                         </span>
-                        <StatusBadge status={p.status} size="sm" />
+                        <StatusBadge
+                          status={p.status}
+                          size="sm"
+                          policyVerified={isWarrantyPolicyVerified(warr, docs)}
+                        />
                       </div>
 
                       <h3 className="font-bold text-sm text-slate-900 line-clamp-1 group-hover:text-blue-600 transition-colors">
@@ -848,7 +853,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             <div className="flex items-start justify-between pb-3 border-b border-slate-200">
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <StatusBadge status={selectedProduct.status} size="sm" />
+                  <StatusBadge
+                    status={selectedProduct.status}
+                    size="sm"
+                    policyVerified={isWarrantyPolicyVerified(
+                      getWarranty(selectedProduct.id, selectedProduct.warrantyId),
+                      getProductDocuments(selectedProduct.id)
+                    )}
+                  />
                   <span className="text-xs text-slate-400 font-mono">ID: {selectedProduct.id}</span>
                 </div>
                 <h2 className="text-xl font-bold text-slate-900 mt-2">

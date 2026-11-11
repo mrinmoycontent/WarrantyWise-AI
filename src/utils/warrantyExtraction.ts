@@ -114,6 +114,48 @@ export function hasEditableWarrantyDetails(draft: ExtractedWarrantyDraft): boole
   );
 }
 
+/**
+ * Determines whether a linked warranty record is backed by a verified policy
+ * document (warranty card, booklet, extended contract, or verified policy excerpt),
+ * safely handling legacy records whose policyDocumentId referenced an invoice.
+ */
+export function isWarrantyPolicyVerified(
+  warranty?: WarrantyRecord | null,
+  productDocs?: UploadedDocument[]
+): boolean {
+  if (!warranty) return false;
+  const docs = Array.isArray(productDocs) ? productDocs : [];
+  const hasPolicyDocRecord = docs.some((d) => isPolicyDocumentType(d.documentType));
+
+  if (hasPolicyDocRecord) return true;
+
+  if (
+    warranty.verificationStatus === "manual_unverified" ||
+    warranty.verificationStatus === "extracted_from_invoice" ||
+    isProofOfPurchaseType(warranty.sourceDocumentType)
+  ) {
+    return false;
+  }
+
+  if (warranty.hasPolicyDocument === false) {
+    return false;
+  }
+
+  if (warranty.policyDocumentId && docs.length > 0) {
+    const linkedDoc = docs.find((d) => d.id === warranty.policyDocumentId);
+    if (linkedDoc && isProofOfPurchaseType(linkedDoc.documentType)) {
+      return false;
+    }
+  }
+
+  return Boolean(
+    warranty.hasPolicyDocument === true ||
+      (warranty.verificationStatus === "verified_policy" &&
+        Boolean(warranty.policyTermsExcerpt?.trim() || warranty.policyDocumentId)) ||
+      (warranty.policyTermsExcerpt?.trim() && warranty.entrySource !== "manual")
+  );
+}
+
 export function deriveWarrantyExpiryDate(startDate: string, durationMonths: number): string {
   if (!startDate || !startDate.trim() || !durationMonths || durationMonths <= 0) return "";
   const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(startDate.trim());

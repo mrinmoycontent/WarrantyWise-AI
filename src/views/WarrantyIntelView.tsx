@@ -22,12 +22,14 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { formatProductDisplayName } from "../utils/productFormat.ts";
-import type { ProductItem, WarrantyRecord } from "../types/warranty.ts";
+import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
+import type { ProductItem, UploadedDocument, WarrantyRecord } from "../types/warranty.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 
 interface WarrantyIntelViewProps {
   products: ProductItem[];
   warranties: WarrantyRecord[];
+  documents?: UploadedDocument[];
   onNavigate: (view: NavView) => void;
   onSelectProductForClaim: (product: ProductItem) => void;
 }
@@ -35,6 +37,7 @@ interface WarrantyIntelViewProps {
 export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
   products,
   warranties,
+  documents = [],
   onNavigate,
   onSelectProductForClaim,
 }) => {
@@ -171,7 +174,14 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-bold text-slate-900">{product.name}</h3>
-                      <StatusBadge status={product.status} size="sm" />
+                      <StatusBadge
+                        status={product.status}
+                        size="sm"
+                        policyVerified={isWarrantyPolicyVerified(
+                          warranty,
+                          documents.filter((d) => d.productId === product.id)
+                        )}
+                      />
                     </div>
                     <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
                       <span>Provider: <strong>{warranty.provider}</strong></span>
@@ -317,7 +327,7 @@ export const WarrantyIntelView: React.FC<WarrantyIntelViewProps> = ({
                     )}
                     {warranty.serviceContacts.portalUrl && (
                       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                        <span className="text-slate-400 block text-[11px]">Online RMA Portal</span>
+                        <span className="text-slate-400 block text-[11px]">Online Service Portal</span>
                         <span className="text-blue-600 truncate block">
                           {warranty.serviceContacts.portalUrl}
                         </span>
