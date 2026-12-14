@@ -1733,6 +1733,52 @@ describe("Security, Privacy, PII Minimisation & Document/Session Isolation", () 
       fs.rmSync(tempDist, { recursive: true, force: true });
     }
   });
+
+  test("Customer-facing legal disclosures omit artificial placeholders and acquisition notes", () => {
+    const privacyViewSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/views/PrivacyDocsView.tsx"),
+      "utf8"
+    );
+    const forbidden = [
+      /Grievance Officer & Privacy Contact/i,
+      /TO BE COMPLETED BY OPERATOR/i,
+      /privacy@operator-domain\.example/i,
+      /Registered Business Address Placeholder/i,
+      /Operator Disclosure Note/i,
+      /Pre-Sale MVP/i,
+      /acquiring operator/i,
+    ];
+    for (const pattern of forbidden) {
+      assert.doesNotMatch(privacyViewSource, pattern, `Unexpected placeholder text matched ${pattern}`);
+    }
+  });
+
+  test("Unauthenticated /api/extract-document and /api/chat-copilot reject cleanly with 401 JSON", async () => {
+    const tempDist = fs.mkdtempSync(path.join(os.tmpdir(), "ww-auth-"));
+    fs.writeFileSync(path.join(tempDist, "index.html"), "<!doctype html><html><body>OK</body></html>");
+    const app = createServerApp({ distPath: tempDist });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (const route of ["/api/extract-document", "/api/chat-copilot"]) {
+        const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert.equal(res.status, 401);
+        assert.match(res.headers.get("content-type") || "", /application\/json/i);
+        const json = (await res.json()) as { code: string };
+        assert.equal(json.code, "AUTH_ERROR");
+      }
+    } finally {
+      server.close();
+      fs.rmSync(tempDist, { recursive: true, force: true });
+    }
+  });
 });
 
 after(async () => {

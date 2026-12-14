@@ -92,15 +92,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </header>
 
-      {/* Hairline Portfolio Strip (Unified ledger bar instead of 4 generic rounded cards) */}
-      <div className="bg-white rounded-xl border border-[#D8D5CE] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E4E2DD]">
+      {/* Hairline Portfolio Strip (Unified ledger bar displaying all 5 core portfolio metrics) */}
+      <div className="bg-white rounded-xl border border-[#D8D5CE] grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[#E4E2DD]">
         <button
           type="button"
           onClick={() => onNavigate("products")}
           className="p-4 sm:p-5 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            <span>Registered Hardware</span>
+            <span>Registered Products</span>
             <Package className="w-4 h-4 text-slate-400" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#0B132B]">
@@ -115,13 +115,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           className="p-4 sm:p-5 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer border-l lg:border-l-0 border-[#E4E2DD]"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#0F766E]">
-            <span>Active Period</span>
+            <span>Active Warranties</span>
             <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#0B132B]">
             {activeWarranties}
           </div>
-          <div className="mt-0.5 text-xs text-slate-500">{expiredCount} expired archived</div>
+          <div className="mt-0.5 text-xs text-slate-500">Within recorded dates</div>
         </button>
 
         <button
@@ -143,11 +143,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate("claim-history")}
+          onClick={() => onNavigate("products")}
           className="p-4 sm:p-5 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer border-l lg:border-l-0 border-[#E4E2DD]"
         >
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-rose-700">
+            <span>Expired Warranties</span>
+            <AlertTriangle className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#0B132B]">
+            {expiredCount}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-500">Past recorded end date</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate("claim-history")}
+          className="col-span-2 lg:col-span-1 p-4 sm:p-5 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8]">
-            <span>Open Claims</span>
+            <span>Pending Claims</span>
             <FileText className="w-4 h-4 text-[#1D4ED8]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-[#0B132B]">

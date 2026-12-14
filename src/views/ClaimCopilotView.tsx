@@ -529,7 +529,7 @@ Review and approve the editable letter before external use. Warranty decisions r
       </div>
 
       {/* Product Selector Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3">
+      <div className="bg-white rounded-xl border border-[#D8D5CE] p-4 sm:p-5 space-y-3">
         {isLoadingProducts && products.length === 0 ? (
           <div className="flex items-center gap-3 py-2 text-xs font-medium text-slate-600">
             <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
@@ -650,7 +650,29 @@ Review and approve the editable letter before external use. Warranty decisions r
       </div>
 
       {/* Intake Diagnosis Form */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-6">
+      <div className="bg-white rounded-xl border border-[#D8D5CE] p-6 space-y-6">
+        {activeProduct && (
+          <div className="rounded-lg bg-[#FAF9F6] border border-[#E4E2DD] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+              <span className="font-bold text-[#0B132B]">
+                {activeProduct.brand ? `${activeProduct.brand} ` : ""}{activeProduct.name}
+              </span>
+              {activeProduct.purchaseDate && (
+                <span>
+                  Purchased: <span className="font-mono font-semibold">{activeProduct.purchaseDate}</span>
+                </span>
+              )}
+              {activeWarranty?.endDate && (
+                <span>
+                  Recorded Expiry: <span className="font-mono font-semibold">{activeWarranty.endDate}</span>
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-medium text-slate-500">
+              {classifiedActiveDocs.length} linked document{classifiedActiveDocs.length === 1 ? "" : "s"}
+            </span>
+          </div>
+        )}
         <div>
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <span>1. What defect or symptom occurred?</span>

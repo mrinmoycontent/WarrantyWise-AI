@@ -933,7 +933,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </>
       )}
 
-      {/* COMPREHENSIVE PRODUCT DETAIL MODAL (Requirement 3) */}
+      {/* PRODUCT DETAIL MODAL */}
       {selectedProduct && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-5">
@@ -1047,41 +1047,122 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </div>
 
             {/* Tab 1: Specs & Identity */}
-            {activeDetailTab === "specs" && (
-              <div className="space-y-4">
-                <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-slate-400 block mb-0.5">Serial Number</span>
-                    <span className="font-mono font-bold text-slate-900 text-sm">
-                      {selectedProduct.serialNumber}
-                    </span>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-slate-400 block mb-0.5">Category</span>
-                    <span className="font-semibold text-slate-900">
-                      {selectedProduct.category}
-                    </span>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-slate-400 block mb-0.5">Retailer / Merchant</span>
-                    <span className="font-semibold text-slate-900">
-                      {selectedProduct.retailer}
-                    </span>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-slate-400 block mb-0.5">Purchase Date & Price</span>
-                    <span className="font-semibold text-slate-900">
-                      {formatCurrencyAmount(selectedProduct.purchasePrice, selectedProduct.currency)} · {selectedProduct.purchaseDate}
-                    </span>
-                    {selectedProduct.invoiceNumber && (
-                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                        Inv: {selectedProduct.invoiceNumber}
+            {activeDetailTab === "specs" && (() => {
+              const selectedWarr = getWarranty(selectedProduct.id, selectedProduct.warrantyId);
+              const startDateMs = selectedWarr?.startDate ? Date.parse(`${selectedWarr.startDate}T00:00:00Z`) : NaN;
+              const endDateMs = selectedWarr?.endDate ? Date.parse(`${selectedWarr.endDate}T00:00:00Z`) : NaN;
+              const nowMs = Date.now();
+              const hasValidTimeline = Number.isFinite(startDateMs) && Number.isFinite(endDateMs) && endDateMs > startDateMs;
+              const elapsedPct = hasValidTimeline
+                ? Math.max(0, Math.min(100, Math.round(((nowMs - startDateMs) / (endDateMs - startDateMs)) * 100)))
+                : null;
+              const daysRemaining = Number.isFinite(endDateMs)
+                ? Math.ceil((endDateMs - nowMs) / (1000 * 60 * 60 * 24))
+                : null;
+
+              return (
+                <div className="space-y-4">
+                  {/* Recorded Warranty Timeline Summary */}
+                  <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#D8D5CE] space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                          Warranty Timeline
+                        </span>
+                        <div className="text-sm font-bold text-[#0B132B] mt-0.5">
+                          {selectedWarr?.provider || "Warranty Provider Unspecified"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {daysRemaining !== null && (
+                          <span
+                            className={`px-2.5 py-1 rounded-md font-mono font-semibold border ${
+                              daysRemaining < 0
+                                ? "bg-rose-50 text-rose-800 border-rose-200"
+                                : daysRemaining <= 30
+                                ? "bg-amber-50 text-amber-900 border-amber-200"
+                                : "bg-teal-50 text-[#0F766E] border-teal-200"
+                            }`}
+                          >
+                            {daysRemaining < 0
+                              ? `Expired ${Math.abs(daysRemaining)}d ago`
+                              : daysRemaining === 0
+                              ? "Expires today"
+                              : `${daysRemaining} days left`}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveDetailTab("warranty")}
+                          className="text-xs font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                        >
+                          View Terms →
+                        </button>
+                      </div>
+                    </div>
+
+                    {elapsedPct !== null && (
+                      <div className="space-y-1">
+                        <div className="h-2 w-full rounded-full bg-[#E4E2DD] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              daysRemaining !== null && daysRemaining < 0
+                                ? "bg-rose-600"
+                                : daysRemaining !== null && daysRemaining <= 30
+                                ? "bg-amber-500"
+                                : "bg-[#0F766E]"
+                            }`}
+                            style={{ width: `${elapsedPct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono text-slate-600">
+                          <span>Start: {selectedWarr?.startDate}</span>
+                          <span>Expiry: {selectedWarr?.endDate}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {!selectedWarr && (
+                      <div className="text-[11px] text-slate-500">
+                        No warranty dates linked yet. Click Edit Product to add coverage dates or upload a warranty document.
                       </div>
                     )}
                   </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-slate-400 block mb-0.5">Serial Number</span>
+                      <span className="font-mono font-bold text-slate-900 text-sm">
+                        {selectedProduct.serialNumber}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-slate-400 block mb-0.5">Category</span>
+                      <span className="font-semibold text-slate-900">
+                        {selectedProduct.category}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-slate-400 block mb-0.5">Retailer / Merchant</span>
+                      <span className="font-semibold text-slate-900">
+                        {selectedProduct.retailer}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-slate-400 block mb-0.5">Purchase Date & Price</span>
+                      <span className="font-semibold text-slate-900">
+                        {formatCurrencyAmount(selectedProduct.purchasePrice, selectedProduct.currency)} · {selectedProduct.purchaseDate}
+                      </span>
+                      {selectedProduct.invoiceNumber && (
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                          Inv: {selectedProduct.invoiceNumber}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Tab 2: Warranty Terms */}
             {activeDetailTab === "warranty" && (() => {
@@ -1583,23 +1664,33 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 <span>Delete Product</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
+                  type="button"
+                  onClick={() => setActiveDetailTab("documents")}
+                  className="px-3 py-2 text-xs font-semibold text-[#0B132B] bg-[#FAF9F6] hover:bg-slate-100 border border-[#D8D5CE] rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <span>Documents ({getProductDocuments(selectedProduct.id).length})</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSelectedProduct(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
                   Close
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     onSelectProductForClaim(selectedProduct);
                     setSelectedProduct(null);
                     onNavigate("claim-copilot");
                   }}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Launch Claim Copilot</span>
+                  <span>Initiate Claim</span>
                 </button>
               </div>
             </div>
@@ -1607,7 +1698,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
       )}
 
-      {/* EDIT PRODUCT MODAL (Requirement 3) */}
+      {/* EDIT PRODUCT MODAL */}
       {editingProduct && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-5">

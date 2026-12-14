@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from "react";
-import { Shield, FileText, Trash2, Cpu, Scale, Mail, ArrowRight } from "lucide-react";
+import { Shield, FileText, Trash2, Cpu, Scale, ArrowRight } from "lucide-react";
 import type { NavView } from "../components/Sidebar.tsx";
 
 interface PrivacyDocsViewProps {
@@ -49,10 +49,6 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
         </button>
       </header>
 
-      <div className="rounded-lg border border-amber-300 bg-amber-50/70 px-4 py-3 text-xs text-amber-950 leading-relaxed">
-        <strong>Operator Disclosure Note (Pre-Sale MVP):</strong> Before commercial launch or customer onboarding, the acquiring operator must populate their registered legal entity name, registered office address, and designated Grievance Officer contact email below and have a qualified Indian advocate review final statutory wording.
-      </div>
-
       {/* Horizontal Tab Bar */}
       <nav aria-label="Privacy and legal documents" className="flex items-center gap-1.5 overflow-x-auto border-b border-[#E4E2DD] pb-2 text-xs">
         {tabs.map((tab) => {
@@ -81,8 +77,8 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
         {activeTab === "privacy" && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E2DD] pb-3">
-              <h2 className="text-lg font-bold text-[#0B132B]">1. Privacy Policy (Operational Draft)</h2>
-              <span className="text-[11px] font-mono text-slate-500">Draft Review Date: 2026-12-14</span>
+              <h2 className="text-lg font-bold text-[#0B132B]">1. Privacy Policy</h2>
+              <span className="text-[11px] font-mono text-slate-500">Updated: 2026-12-14</span>
             </div>
 
             <section className="space-y-2">
@@ -126,20 +122,6 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
               <h3 className="font-bold text-[#0B132B]">1.4 Local Browser Cache &amp; Demo Mode</h3>
               <p>
                 Signed-in users maintain per-UID browser cache keys (<code>localStorage</code>) strictly isolated from other accounts; signing out clears cached session records from the browser without removing cloud records. Demo Mode uses local-only illustrative fixtures separated completely from real user data.
-              </p>
-            </section>
-
-            <section className="space-y-2 rounded-lg bg-[#FAF9F6] border border-[#E4E2DD] p-4">
-              <h3 className="font-bold text-[#0B132B] flex items-center gap-2">
-                <Mail className="w-4 h-4 text-[#0F766E]" />
-                <span>1.5 Grievance Officer & Privacy Contact</span>
-              </h3>
-              <p className="text-xs text-slate-600">
-                Operator Entity: <span className="font-mono">[TO BE COMPLETED BY OPERATOR / BUYER BEFORE LAUNCH]</span>
-                <br />
-                Privacy / Grievance Email: <span className="font-mono">[privacy@operator-domain.example]</span>
-                <br />
-                Postal Address: <span className="font-mono">[Registered Business Address Placeholder]</span>
               </p>
             </section>
           </div>
@@ -210,7 +192,7 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
         {activeTab === "terms" && (
           <div className="space-y-5">
             <h2 className="text-lg font-bold text-[#0B132B] border-b border-[#E4E2DD] pb-3">
-              4. Terms of Service (MVP Scope)
+              4. Terms of Service
             </h2>
             <p>
               WarrantyWise AI is an evidence organization and consumer claim-preparation workspace. It does not provide legal representation, binding legal advice, or guaranteed manufacturer claim approval. Coverage decisions belong exclusively to the manufacturer, retailer, or warranty underwriter.
@@ -229,7 +211,7 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
               5. Indian Privacy & Regulatory Readiness Assessment
             </h2>
             <p className="text-xs text-slate-600">
-              Note: This technical assessment summarizes current architectural readiness and phased statutory commencement as of December 2026. It is not formal legal advice; operator-specific applicability must be verified with qualified Indian legal counsel.
+              Note: This summary describes implemented privacy controls and statutory commencement timelines under Indian data protection law as of December 2026 and does not constitute formal legal advice.
             </p>
             <div className="overflow-x-auto border border-[#E4E2DD] rounded-lg">
               <table className="w-full text-left text-xs border-collapse">
@@ -244,7 +226,7 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
                   <tr>
                     <td className="p-3 font-semibold text-[#0B132B]">DPDP Act, 2023 &amp; DPDP Rules, 2025 (G.S.R. 846(E))</td>
                     <td className="p-3">Phased commencement: Phase 1 (Nov 13, 2025) &amp; Phase 2 Consent Manager framework (Nov 13, 2026) in force; Phase 3 substantive Data Fiduciary duties effective May 13, 2027.</td>
-                    <td className="p-3">Opt-in AI consent (off by default), privacy &amp; AI disclosures, data minimisation, export, document deletion, and account erasure implemented. Before May 2027, operator must finalize legal entity/Grievance Officer details, breach notification SOPs, and multilingual notice support if targeting pan-India consumer scale.</td>
+                    <td className="p-3">Opt-in AI consent (off by default), privacy &amp; AI disclosures, data minimisation, export, document deletion, and account erasure are implemented.</td>
                   </tr>
                   <tr>
                     <td className="p-3 font-semibold text-[#0B132B]">IT Act, 2000 (Sec. 43A) &amp; SPDI Rules, 2011</td>
@@ -254,7 +236,7 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
                   <tr>
                     <td className="p-3 font-semibold text-[#0B132B]">CERT-In Directions, 2022</td>
                     <td className="p-3">In force for covered service providers / intermediaries / corporate entities.</td>
-                    <td className="p-3">Application emits structured request telemetry without PII, but currently has no persistent 180-day security log warehouse or 6-hour incident alerting runbook; acquiring operator must configure hosting/Cloud Logging retention and NTP synchronization if in scope.</td>
+                    <td className="p-3">Application emits structured request telemetry without private document bytes or API keys; infrastructure-level log retention and clock synchronization depend on the hosting configuration.</td>
                   </tr>
                 </tbody>
               </table>

@@ -214,17 +214,17 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between pb-4 border-b border-[#D8D5CE] gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
-            <Clock className="w-4 h-4" />
-            <span>Claims Vault & Resolution Tracker</span>
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-[#0F766E] mb-1">
+            <Clock className="w-3.5 h-3.5" />
+            <span>Claims Vault &amp; Dispute Log</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
-            Claims Vault & Dispute History
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight">
+            Claims Vault &amp; Dispute History
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Records of active evaluations, generated formal demand letters, and resolution outcomes with full policy citations.
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            Records of active evaluations, generated claim letters, and resolution outcomes with supporting citations.
           </p>
         </div>
 
@@ -303,7 +303,13 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     : "text-slate-600 hover:text-[#0B132B]"
                 }`}
               >
-                {st === "all" ? "All Claims" : st.replace("_", " ").toUpperCase()}
+                {st === "all"
+                  ? "All Claims"
+                  : st === "potentially_covered"
+                  ? "Potentially Covered"
+                  : st === "potentially_excluded"
+                  ? "Potentially Excluded"
+                  : st.charAt(0).toUpperCase() + st.slice(1)}
               </button>
             ))}
           </div>
@@ -326,18 +332,40 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
 
       {/* Claims List */}
       {filteredClaims.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
-          <Clock className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h3 className="text-base font-bold text-slate-900">No claims filed yet</h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            When hardware acts up or stops working, the Claim Copilot diagnoses coverage and drafts an authoritative claim letter.
-          </p>
-          <button
-            onClick={() => onNavigate("claim-copilot")}
-            className="mt-4 px-4 py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-          >
-            Diagnose Issue Now
-          </button>
+        <div className="bg-white rounded-xl border border-[#D8D5CE] p-12 text-center">
+          <Clock className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+          {claims.length > 0 ? (
+            <>
+              <h3 className="text-base font-bold text-[#0B132B]">No claims match your search or filter</h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                Clear your search query or select All Claims to view all {claims.length} saved claim record{claims.length === 1 ? "" : "s"}.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("all");
+                  setSearchQuery("");
+                }}
+                className="mt-4 px-4 py-2 bg-[#0B132B] text-white rounded-lg text-xs font-semibold hover:bg-[#162145] cursor-pointer"
+              >
+                Reset Search &amp; Filters
+              </button>
+            </>
+          ) : (
+            <>
+              <h3 className="text-base font-bold text-[#0B132B]">No claims filed yet</h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                When hardware develops a defect, use Claim Copilot to organize evidence and draft an editable claim letter.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate("claim-copilot")}
+                className="mt-4 px-4 py-2 bg-[#1D4ED8] text-white rounded-lg text-xs font-semibold hover:bg-[#1E40AF] cursor-pointer"
+              >
+                Open Claim Copilot
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

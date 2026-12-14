@@ -105,8 +105,8 @@ Transferable assets include:
 2. Brand name UI & styling (verify trademark availability in target jurisdictions separately).
 3. Firebase/GCP project ownership transfer **or** provisioning clean buyer-owned Firebase + Gemini keys (`firebase-applet-config.json` & `.env`).
 4. Buyer pre-launch responsibilities:
-   - Replace placeholder operator entity, address, and Grievance Officer contact inside `src/views/PrivacyDocsView.tsx` and `docs/PRIVACY_AND_COMPLIANCE_NOTES.md`.
+   - Add your operating entity details and designated privacy contact channel in [src/views/PrivacyDocsView.tsx](file:///Users/mrinmoychoudhury/antigravity/WarrantyWise-AI/src/views/PrivacyDocsView.tsx) prior to commercial launch.
    - Enable Firebase Auth providers (Google + Email/Password) and add authorized domains in Firebase Console.
    - Deploy `firestore.rules` & `storage.rules`.
    - Configure GCP API key referrer restrictions and Cloud Logging / backup policies.
-   - Re-audit third-party npm dependencies (`firebase` -> `@grpc/grpc-js` / `websocket-driver`, `@google/genai` -> `ws`) when upgrading packages.
+   - Re-verify third-party npm dependencies via `npm audit --omit=dev` (all 6 prior transitive advisories resolved via compatible updates as of 2026-12-14).

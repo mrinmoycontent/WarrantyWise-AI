@@ -88,6 +88,8 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   const [fileName, setFileName] = useState<string>("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStep, setProcessingStep] = useState<string>("");
+  const [processingStage, setProcessingStage] = useState<0 | 1 | 2 | 3>(0);
+  const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [extraction, setExtraction] = useState<DocumentExtractionResult | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -177,6 +179,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       handleFileSelection(e.dataTransfer.files[0]);
     }
@@ -204,23 +207,27 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     }
 
     setIsProcessing(true);
+    setProcessingStage(1);
     setError(null);
     setSavedSuccess(false);
     resetPendingSaveProgress();
 
     try {
-      setProcessingStep("Reading document and analyzing visual layout...");
-      await new Promise((r) => setTimeout(r, 400));
+      setProcessingStage(1);
+      setProcessingStep("Validating file format, size, and encoding...");
+      await new Promise((r) => setTimeout(r, 250));
 
-      setProcessingStep("Invoking Gemini Flash multimodal document parser...");
+      setProcessingStage(2);
+      setProcessingStep("Uploading over authenticated backend for Gemini document analysis...");
       const result = await extractDocumentApi(
         dataToProcess,
         activeMimeType,
         activeFileName
       );
 
-      setProcessingStep("Validating field evidence status and document quotes...");
-      await new Promise((r) => setTimeout(r, 400));
+      setProcessingStage(3);
+      setProcessingStep("Matching extracted fields against visible document evidence...");
+      await new Promise((r) => setTimeout(r, 250));
 
       setExtraction(result);
 
@@ -248,6 +255,7 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
     } finally {
       setIsProcessing(false);
       setProcessingStep("");
+      setProcessingStage(0);
     }
   };
 
@@ -517,9 +525,21 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
       {/* Upload & Dropzone Area */}
       {!extraction && (
         <div
-          onDragOver={(e) => e.preventDefault()}
+          onDragEnter={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragging) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-2xl bg-white p-8 sm:p-12 text-center transition-colors shadow-xs"
+          className={`border-2 border-dashed rounded-xl bg-white p-8 sm:p-12 text-center transition-colors ${
+            isDragging
+              ? "border-[#1D4ED8] bg-blue-50/40"
+              : "border-[#D8D5CE] hover:border-[#1D4ED8]"
+          }`}
         >
           <input
             type="file"
@@ -543,65 +563,82 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
             className="hidden"
           />
 
-          <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center mb-4 border border-blue-100">
-            <UploadCloud className="w-8 h-8 stroke-[1.8]" />
+          <div className="w-14 h-14 rounded-xl bg-[#FAF9F6] text-[#1D4ED8] mx-auto flex items-center justify-center mb-4 border border-[#E4E2DD]">
+            <UploadCloud className="w-7 h-7 stroke-[1.8]" />
           </div>
 
-          <h3 className="text-base sm:text-lg font-bold text-slate-900">
-            {fileName ? fileName : "Upload Invoice or Warranty Document"}
+          <h3 className="text-base sm:text-lg font-bold text-[#0B132B]">
+            {fileName ? fileName : "Drop an Invoice or Warranty Document Here"}
           </h3>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md mx-auto">
-            Drag and drop PDF, JPG, JPEG, PNG, or WEBP. Use your desktop webcam or mobile rear camera to scan paper receipts directly.
+          <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-lg mx-auto">
+            {file
+              ? `Selected file size: ${
+                  file.size >= 1024 * 1024
+                    ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                    : `${Math.max(1, Math.round(file.size / 1024))} KB`
+                } (${file.type || "Document"})`
+              : "Accepted formats: PDF, JPG, JPEG, PNG, WEBP · Maximum file size: 10 MB. You can also scan directly using your device camera."}
           </p>
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer"
+              className="px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold text-xs transition-colors cursor-pointer"
             >
               Select File from Device
             </button>
             <button
               type="button"
               onClick={handleUseCameraClick}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-200 transition-colors flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2.5 rounded-lg bg-[#FAF9F6] hover:bg-slate-100 text-[#0B132B] font-semibold text-xs border border-[#D8D5CE] transition-colors flex items-center gap-2 cursor-pointer"
             >
-              <Camera className="w-4 h-4 text-slate-600" />
+              <Camera className="w-4 h-4 text-[#0F766E]" />
               <span>Use Camera</span>
             </button>
           </div>
 
           {filePreview && (
-            <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col items-center">
-              <div className="text-xs font-semibold text-slate-700 mb-3 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            <div className="mt-8 pt-6 border-t border-[#E4E2DD] flex flex-col items-center">
+              <div className="text-xs font-semibold text-[#0B132B] mb-3 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#0F766E]" />
                 <span>Document Ready for Multimodal Analysis</span>
               </div>
               <button
+                type="button"
                 onClick={() => runExtraction()}
                 disabled={isProcessing}
-                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                className="px-5 py-2.5 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] text-white font-semibold text-xs sm:text-sm transition-colors cursor-pointer flex items-center gap-2 disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>Extract with Gemini AI</span>
+                <span>{isProcessing ? "Extracting..." : "Extract with Gemini AI"}</span>
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Processing State */}
+      {/* Processing State with Progress Bar */}
       {isProcessing && (
-        <div className="bg-white rounded-2xl border border-blue-200 p-8 text-center shadow-sm space-y-4">
-          <div className="w-12 h-12 rounded-full border-4 border-blue-600 border-t-transparent animate-spin mx-auto"></div>
+        <div className="bg-white rounded-xl border border-[#D8D5CE] p-6 sm:p-8 text-center space-y-4">
+          <div className="w-10 h-10 rounded-full border-4 border-[#1D4ED8] border-t-transparent animate-spin mx-auto"></div>
           <div>
-            <h3 className="text-base font-bold text-slate-900">Multimodal Gemini Extraction in Progress</h3>
-            <p className="text-xs text-blue-600 font-mono mt-1">{processingStep}</p>
+            <h3 className="text-base font-bold text-[#0B132B]">Document Extraction in Progress</h3>
+            <p className="text-xs text-[#1D4ED8] font-mono mt-1">{processingStep}</p>
           </div>
-          <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            Reading the supplied document and checking extracted fields against visible evidence...
-          </p>
+          <div className="max-w-md mx-auto space-y-2">
+            <div className="h-1.5 w-full rounded-full bg-[#E4E2DD] overflow-hidden">
+              <div
+                className="h-full bg-[#1D4ED8] transition-all duration-300"
+                style={{ width: `${processingStage === 1 ? 25 : processingStage === 2 ? 68 : 95}%` }}
+              />
+            </div>
+            <div className="flex justify-between text-[11px] font-medium text-slate-500">
+              <span className={processingStage >= 1 ? "text-[#0B132B] font-semibold" : ""}>1. Validate</span>
+              <span className={processingStage >= 2 ? "text-[#0B132B] font-semibold" : ""}>2. AI Extract</span>
+              <span className={processingStage >= 3 ? "text-[#0B132B] font-semibold" : ""}>3. Evidence Check</span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -733,6 +770,11 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
                 </span>
               </button>
             </div>
+          </div>
+
+          {/* Extracted Text vs AI Interpretation Clarification */}
+          <div className="rounded-xl border border-[#D8D5CE] bg-[#FAF9F6] px-4 py-3 text-xs text-slate-700">
+            <strong className="text-[#0B132B]">Extracted Fields vs. AI Evidence Check:</strong> Input fields below populate strictly from visible text in your uploaded file; <em>Extraction Evidence Status</em> indicates AI confidence that the document text supports each field. Review and edit any value before saving.
           </div>
 
           {(extraction.document_type === "invoice" || extraction.document_type === "receipt") && (

@@ -473,13 +473,26 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
       data: reply,
     });
   } catch (error: unknown) {
+    const classified =
+      error instanceof ExtractionServiceError
+        ? error
+        : new ExtractionServiceError(
+            "SERVER_ERROR",
+            500,
+            "The assistant could not complete that response. Please try again."
+          );
+
     console.error("[chat-copilot] request failed", {
       requestId,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      upstreamStatus: classified.upstreamStatus ?? null,
+      model: classified.model || getActiveGeminiModel(),
       errorName: error instanceof Error ? error.name : typeof error,
     });
-    res.status(500).json({
-      error: "The assistant could not complete that response. Please try again.",
-      code: "SERVER_ERROR",
+    res.status(classified.httpStatus).json({
+      error: classified.message,
+      code: classified.code,
       requestId,
     });
   }

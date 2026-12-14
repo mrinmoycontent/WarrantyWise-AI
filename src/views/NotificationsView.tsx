@@ -118,17 +118,17 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between pb-4 border-b border-[#D8D5CE] gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
-            <Bell className="w-4 h-4" />
-            <span>Proactive Expiration & Claims Sentinel</span>
+          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-[#0F766E] mb-1">
+            <Bell className="w-3.5 h-3.5" />
+            <span>In-App Expiration &amp; Claim Alerts</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
-            Alerts & Expiration Reminders
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight">
+            Alerts &amp; Expiration Reminders
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Automated notifications for approaching warranty deadlines, RMA updates, and required evidence.
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            In-app reminders for approaching warranty deadlines and saved claim status updates.
           </p>
         </div>
 

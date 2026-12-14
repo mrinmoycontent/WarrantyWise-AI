@@ -1011,13 +1011,15 @@ Respond as WarrantyWise AI Claim Copilot. Be helpful, professional, evidence-foc
       reply: text || "I have analyzed your update. Let's incorporate this into your claim documentation.",
     };
   } catch (err) {
-    console.warn("Copilot chat API error:", err instanceof ExtractionServiceError ? err.code : "unknown");
+    if (err instanceof ExtractionServiceError) {
+      throw err;
+    }
+    throw new ExtractionServiceError(
+      "SERVER_ERROR",
+      500,
+      "The assistant could not complete that response. Please try again."
+    );
   }
-
-  // Fallback intelligent conversation
-  return {
-    reply: `I understand. Regarding your ${context.product.name}, having this detail documented strengthens your claim position against provider pushback. I've noted this fact and recommend keeping photos or receipts on hand. Would you like me to adjust the wording of your formal claim draft to reflect this?`,
-  };
 }
 
 function cleanNullableString(value: unknown): string | null {

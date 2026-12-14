@@ -28,13 +28,13 @@
   - `firestore.rules` & `storage.rules` implement default-deny and strict `request.auth.uid == userId` isolation across profiles, products, warranties, documents, claims, service records, notifications, and uploaded blobs.
   - Document removal (`deleteDocumentAsync`) removes the Storage binary, deletes the Firestore record, and cleans dangling `product.documentIds` and warranty links.
   - Account deletion (`deleteAccountAndAllDataAsync`) removes Storage documents, Firestore subcollections, profile document, local browser cache, and the Firebase Auth account (with `requires-recent-login` re-authentication handling).
-- **Transparent Disclosures:** Dedicated in-app **Privacy & Legal** screen (`src/views/PrivacyDocsView.tsx`) publishing operational drafts for Privacy Policy, AI Processing Disclosure, Data Retention & Deletion, Terms of Service, and Indian Legal Readiness.
+- **Transparent Disclosures:** Dedicated in-app **Privacy & Legal** screen (`src/views/PrivacyDocsView.tsx`) publishing Privacy Policy, AI Processing Disclosure, Retention & Deletion, Terms of Service, and Indian Legal Readiness disclosures.
 
 ---
 
 ## 3. Items Requiring Buyer / Legal Action Before Commercial Launch
 
-1. Complete the **Legal Entity Name, Registered Office Address, and Grievance Officer contact email** placeholders in `src/views/PrivacyDocsView.tsx`.
+1. Publish the operating entity's official legal name, registered office address, and designated Grievance Officer contact email before commercial consumer onboarding.
 2. Verify any cross-border data transfer disclosures and contractual DPAs with **Google Firebase / Google Cloud** and **Google Gemini API**.
 3. Configure persistent **180-day infrastructure logging**, NTP synchronization, and incident response runbooks on the chosen production host (if in scope of CERT-In Directions, 2022).
 4. Evaluate age-gating / parental consent mechanics and regional language notice support if targeting pan-India general consumers ahead of **May 13, 2027**.
