@@ -41,7 +41,7 @@ import {
   collection,
   Unsubscribe,
 } from "firebase/firestore";
-import { onAuthStateChanged } from "firebase/auth";
+import { onAuthStateChanged, deleteUser } from "firebase/auth";
 import { deleteDocumentFromStorage } from "./storageUploadService.ts";
 import { deriveWarrantyExpiryDate } from "../utils/warrantyExtraction.ts";
 
@@ -181,12 +181,15 @@ export function getUserProfile(): UserProfile {
 
   let cached: Partial<UserProfile> = {};
   try {
-    const raw = (currentUid && localStorage.getItem(userKey)) || localStorage.getItem(STORAGE_KEYS.USER);
+    // Strictly isolate per-UID preferences when signed in; never inherit another account's consent from shared storage
+    const raw = currentUid
+      ? localStorage.getItem(userKey)
+      : localStorage.getItem(STORAGE_KEYS.USER);
     if (raw) {
       cached = JSON.parse(raw);
     }
-  } catch (e) {
-    console.warn("Storage read error, using fallback user:", e);
+  } catch {
+    // Ignore malformed local profile cache
   }
 
   // If Firebase user is authenticated, reflect their verified credentials merged with saved preferences
@@ -204,7 +207,7 @@ export function getUserProfile(): UserProfile {
 
   // Real user default / guest
   const defaultUser: UserProfile = {
-    id: cached.id || "usr_guest",
+    id: "usr_guest",
     displayName: cached.displayName || "Guest Consumer",
     email: cached.email || "",
     createdAt: cached.createdAt || new Date().toISOString(),
@@ -213,6 +216,25 @@ export function getUserProfile(): UserProfile {
     expiryAlertThresholdDays: typeof cached.expiryAlertThresholdDays === "number" ? cached.expiryAlertThresholdDays : 30,
   };
   return defaultUser;
+}
+
+/** Removes cached browser records for a user session on sign-out or account deletion without touching cloud data. */
+export function clearSessionBrowserCache(explicitUid?: string | null): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.USER);
+    if (explicitUid && explicitUid !== "usr_guest") {
+      localStorage.removeItem(`${STORAGE_KEYS.USER_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.PRODUCTS_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.WARRANTIES_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.CLAIMS_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.DOCUMENTS_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.SERVICES_PREFIX}${explicitUid}`);
+      localStorage.removeItem(`${STORAGE_KEYS.NOTIFICATIONS_PREFIX}${explicitUid}`);
+    }
+    notifyListeners();
+  } catch {
+    // Ignore storage cleanup errors
+  }
 }
 
 /** Updates only local browser cache for an authenticated profile loaded from Firestore. */
@@ -1815,7 +1837,135 @@ export async function clearAllClaimsAsync(): Promise<number> {
 export const clearClaimsAsync = clearAllClaimsAsync;
 
 export async function deleteDocumentAsync(docId: string): Promise<void> {
-  await deleteSubcollectionDoc("documents", docId);
+  if (!docId || !docId.trim()) {
+    throw new Error("Invalid document identifier.");
+  }
+
+  let targetDoc = getDocuments().find((d) => d.id === docId);
+
+  if (!isDemoModeActive()) {
+    if (!auth.currentUser) {
+      throw new Error("Authentication required. Please sign in to delete uploaded documents.");
+    }
+    const uid = auth.currentUser.uid;
+    try {
+      const snap = await getDoc(doc(db, "users", uid, "documents", docId));
+      if (snap.exists()) {
+        targetDoc = { ...(snap.data() as UploadedDocument), id: snap.id };
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}/documents/${docId}`);
+    }
+
+    if (targetDoc?.storagePath) {
+      await deleteDocumentFromStorage(targetDoc.storagePath);
+    }
+    await deleteSubcollectionDoc("documents", docId);
+  }
+
   removeLocalRecord(getKey(STORAGE_KEYS.DOCUMENTS_PREFIX), getDocuments(), docId);
+
+  // Unlink docId from any products referencing it and clear stale policyDocumentId pointers
+  const products = getProducts();
+  for (const prod of products) {
+    if (Array.isArray(prod.documentIds) && prod.documentIds.includes(docId)) {
+      const updatedProd = normalizeProductForSave({
+        ...prod,
+        documentIds: prod.documentIds.filter((id) => id !== docId),
+      });
+      if (!isDemoModeActive() && auth.currentUser) {
+        await persistSubcollectionDoc(
+          "products",
+          updatedProd.id,
+          updatedProd as unknown as Record<string, unknown>
+        );
+      }
+      saveProductLocally(updatedProd);
+    }
+  }
+
+  const warranties = getWarranties();
+  for (const w of warranties) {
+    if (w.policyDocumentId === docId || w.sourceDocumentId === docId) {
+      const nextPolicyId = w.policyDocumentId === docId ? undefined : w.policyDocumentId;
+      const nextSourceId = w.sourceDocumentId === docId ? undefined : w.sourceDocumentId;
+      const hasPolicyRemaining = Boolean(nextPolicyId || w.policyTermsExcerpt?.trim());
+      const updatedWarr = normalizeWarrantyForSave({
+        ...w,
+        policyDocumentId: nextPolicyId,
+        sourceDocumentId: nextSourceId,
+        hasPolicyDocument: hasPolicyRemaining,
+        verificationStatus: hasPolicyRemaining ? "verified_policy" : "manual_unverified",
+      });
+      if (!isDemoModeActive() && auth.currentUser) {
+        await persistSubcollectionDoc(
+          "warranties",
+          updatedWarr.id,
+          updatedWarr as unknown as Record<string, unknown>
+        );
+      }
+      upsertLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), updatedWarr);
+    }
+  }
+
   notifyListeners();
+}
+
+/**
+ * Deletes the authenticated user's uploaded Storage files, Firestore subcollections,
+ * Firestore profile document, local browser cache, and Firebase Authentication account.
+ */
+export async function deleteAccountAndAllDataAsync(): Promise<{ deletedCollections: number; deletedStorageFiles: number }> {
+  if (isDemoModeActive()) {
+    throw new Error("Exit Demo Mode before deleting your real account.");
+  }
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error("Authentication required. Sign in to the account you want to delete.");
+  }
+
+  const uid = currentUser.uid;
+  let deletedStorageFiles = 0;
+
+  // 1. Delete uploaded Storage files referenced by user's document records
+  const docsSnap = await getDocs(collection(db, "users", uid, "documents")).catch((err) => {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/documents`);
+  });
+  for (const d of docsSnap.docs) {
+    const docData = d.data() as Partial<UploadedDocument>;
+    if (docData.storagePath) {
+      await deleteDocumentFromStorage(docData.storagePath);
+      deletedStorageFiles += 1;
+    }
+  }
+
+  // 2. Delete all documents across every user-owned subcollection
+  const subcollections = ["products", "warranties", "claims", "documents", "services", "notifications"];
+  let deletedCollections = 0;
+  for (const colName of subcollections) {
+    const snap = await getDocs(collection(db, "users", uid, colName)).catch((err) => {
+      handleFirestoreError(err, OperationType.LIST, `users/${uid}/${colName}`);
+    });
+    await Promise.all(
+      snap.docs.map((item) =>
+        deleteDoc(doc(db, "users", uid, colName, item.id)).catch((err) => {
+          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/${colName}/${item.id}`);
+        })
+      )
+    );
+    deletedCollections += 1;
+  }
+
+  // 3. Delete root user profile doc
+  await deleteDoc(doc(db, "users", uid)).catch((err) => {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  });
+
+  // 4. Delete Firebase Auth account (may throw auth/requires-recent-login)
+  await deleteUser(currentUser);
+
+  // 5. Purge local browser cache for this account
+  clearSessionBrowserCache(uid);
+
+  return { deletedCollections, deletedStorageFiles };
 }

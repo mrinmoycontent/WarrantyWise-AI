@@ -12,6 +12,7 @@ import {
   Check,
   Download,
   Trash2,
+  Search,
   ChevronRight,
   ShieldCheck,
   AlertTriangle,
@@ -62,6 +63,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
 }) => {
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
   const [selectedClaimFallback, setSelectedClaimFallback] = useState<ClaimRecord | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [activeModalTab, setActiveModalTab] = useState<"letter" | "coverage" | "evidence" | "actions" | "citations">("letter");
   const [copied, setCopied] = useState(false);
@@ -94,8 +96,21 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   };
 
   const filteredClaims = claims.filter((c) => {
-    if (statusFilter === "all") return true;
-    return c.status === statusFilter;
+    const matchesStatus = statusFilter === "all" || c.status === statusFilter;
+    if (!matchesStatus) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const normalized = getNormalizedRecord(c);
+    const haystack = [
+      c.title,
+      c.reportedProblem,
+      normalized.product.name,
+      normalized.product.brand,
+      normalized.product.model,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
   });
 
   const handleRequestDeleteClaim = (claim: ClaimRecord, e: React.MouseEvent) => {
@@ -261,35 +276,52 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
         </div>
       )}
 
-      {/* Filter Tabs */}
-      <div className="flex items-center justify-between gap-2 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
-        <div className="flex items-center gap-1">
-          {["all", "potentially_covered", "potentially_excluded", "expired", "submitted", "approved", "resolved"].map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                statusFilter === st
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              {st === "all" ? "All Claims" : st.replace("_", " ").toUpperCase()}
-            </button>
-          ))}
+      {/* Search & Filter Controls */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-sm">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search claims by product, title, or issue..."
+            aria-label="Search claim history"
+            className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-white border border-[#D8D5CE] text-[#0B132B] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 focus:border-[#1D4ED8]"
+          />
         </div>
-        {statusFilter !== "all" && (
-          <button
-            type="button"
-            onClick={() => setStatusFilter("all")}
-            className="px-2.5 py-1 text-xs text-blue-700 hover:text-blue-900 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-            title="Reset to All Claims"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Filter</span>
-          </button>
-        )}
+
+        <div className="flex items-center justify-between gap-2 p-1 bg-[#EAE8E3] rounded-lg overflow-x-auto">
+          <div className="flex items-center gap-1">
+            {["all", "potentially_covered", "potentially_excluded", "expired", "submitted", "approved", "resolved"].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  statusFilter === st
+                    ? "bg-white text-[#0B132B] shadow-2xs"
+                    : "text-slate-600 hover:text-[#0B132B]"
+                }`}
+              >
+                {st === "all" ? "All Claims" : st.replace("_", " ").toUpperCase()}
+              </button>
+            ))}
+          </div>
+          {(statusFilter !== "all" || searchQuery.trim()) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("all");
+                setSearchQuery("");
+              }}
+              className="px-2.5 py-1 text-xs text-[#1D4ED8] hover:underline font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              title="Reset search and filters"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Claims List */}

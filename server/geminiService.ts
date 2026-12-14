@@ -22,6 +22,7 @@ import {
   type ClaimCopilotRequest,
   type ClaimSupportingDocumentInput,
 } from "../src/utils/claimSanitizer.ts";
+import { maskPersonalDataForAi } from "./piiMinimizer.ts";
 
 export {
   sanitizeClaimAnalysis,
@@ -925,8 +926,8 @@ WARRANTY RECORD (SOURCE: ${warrantySourceLabel}):
 - Labour Coverage: ${request.warranty?.labourCoverage || "Not provided"}
 - Documented Exclusions: ${request.warranty?.exclusions?.length ? request.warranty.exclusions.join("; ") : ctx.hasVerifiedPolicyDocument ? "None listed in supplied document" : "Unavailable (no official policy document supplied)"}
 - Documented Conditions: ${request.warranty?.conditions?.length ? request.warranty.conditions.join("; ") : "None documented"}
-- Official Policy Excerpt: "${ctx.verifiedPolicyText || "No official warranty policy document supplied"}"
-- Invoice-Printed Warranty Summary: "${ctx.invoiceWarrantyText || "None"}"
+- Official Policy Excerpt: "${maskPersonalDataForAi(ctx.verifiedPolicyText) || "No official warranty policy document supplied"}"
+- Invoice-Printed Warranty Summary: "${maskPersonalDataForAi(ctx.invoiceWarrantyText) || "None"}"
 
 ATTACHED SUPPORTING DOCUMENTS:
 - Proof of Purchase Documents: ${ctx.purchaseDocs.length ? ctx.purchaseDocs.map((d) => `${d.fileName} (${d.roleLabel})`).join(", ") : "None"}
@@ -934,12 +935,25 @@ ATTACHED SUPPORTING DOCUMENTS:
 - Service / Diagnostic Records: ${ctx.serviceDocs.length ? ctx.serviceDocs.map((d) => `${d.fileName} (${d.roleLabel})`).join(", ") : "None"}
 
 REPORTED ISSUE (evaluate ONLY this active issue and symptoms; do not introduce unrelated defects):
-- Problem Description: ${request.reportedProblem}
+- Problem Description: ${maskPersonalDataForAi(request.reportedProblem)}
 - Problem Date: ${request.problemDate}
-- Selected Symptoms: ${request.symptoms.join(", ") || "None"}
-- Prior Repairs: ${request.previousRepairs || "None reported"}
-- Physical Damage / Accidental Drop: ${request.physicalDamage || "None"}
-- Service History: ${request.serviceHistory?.length ? JSON.stringify(request.serviceHistory) : "None"}
+- Selected Symptoms: ${request.symptoms.map((s) => maskPersonalDataForAi(s)).join(", ") || "None"}
+- Prior Repairs: ${maskPersonalDataForAi(request.previousRepairs || "") || "None reported"}
+- Physical Damage / Accidental Drop: ${maskPersonalDataForAi(request.physicalDamage || "") || "None"}
+- Service History: ${
+    request.serviceHistory?.length
+      ? JSON.stringify(
+          request.serviceHistory.map((s) => ({
+            serviceDate: s.serviceDate,
+            serviceProvider: maskPersonalDataForAi(s.serviceProvider),
+            serviceType: s.serviceType,
+            coveredUnderWarranty: s.coveredUnderWarranty,
+            technicianNotes: maskPersonalDataForAi(s.technicianNotes),
+            partsReplaced: s.partsReplaced,
+          }))
+        )
+      : "None"
+  }
 
 Generate the complete structured JSON analysis adhering strictly to the 5 mandates above.`;
 
@@ -969,7 +983,7 @@ export async function chatWithCopilot(
   }
 ): Promise<{ reply: string; updatedAnalysis?: Partial<ClaimCopilotAnalysis> }> {
   const historyText = context.history
-    .map((h) => `${h.role === "user" ? "User" : "WarrantyWise Copilot"}: ${h.content}`)
+    .map((h) => `${h.role === "user" ? "User" : "WarrantyWise Copilot"}: ${maskPersonalDataForAi(h.content)}`)
     .join("\n");
 
   const prompt = `Context:
@@ -980,7 +994,7 @@ Claim Status: ${context.currentAnalysis?.claim_status || "evaluating"}
 Recent Conversation:
 ${historyText}
 
-User says: "${message}"
+User says: "${maskPersonalDataForAi(message)}"
 
 Respond as WarrantyWise AI Claim Copilot. Be helpful, professional, evidence-focused, objective, and consumer-advocating while avoiding false guarantees. If the user clarifies a fact (e.g. confirms no water damage, provides a receipt date), incorporate it. Keep response crisp, structured, and empathetic.`;
 
@@ -1277,7 +1291,8 @@ export function sanitizeExtractionResult(data: DocumentExtractionResult): Docume
     document_type: documentType,
     extraction_status: extractionStatus,
     purchase: {
-      customer_name: cleanNullableString(data.purchase?.customer_name),
+      // Minimize personal buyer PII persisted in stored extraction records
+      customer_name: null,
       retailer_name: cleanNullableString(data.purchase?.retailer_name),
       invoice_number: cleanNullableString(data.purchase?.invoice_number),
       order_id: cleanNullableString(data.purchase?.order_id),

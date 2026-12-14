@@ -67,7 +67,18 @@ import {
   saveClaim,
   getProducts,
   saveProduct,
+  deleteDocumentAsync,
+  clearSessionBrowserCache,
+  getDocuments,
+  saveDocument,
+  getWarranties,
+  saveWarranty,
+  setDemoMode,
+  getUserProfile,
 } from "../services/storageService.ts";
+
+import { maskPersonalDataForAi } from "../../server/piiMinimizer.ts";
+import { sanitizeExtractionResult } from "../../server/geminiService.ts";
 
 import type {
   ProductItem,
@@ -1536,6 +1547,191 @@ describe("Camera Permissions, Policy, Constraint Fallbacks & Lifecycle", () => {
       (err: unknown) => (err as { name?: string })?.name === "NotAllowedError"
     );
     assert.equal(deniedAttempts, 1);
+  });
+});
+
+describe("Security, Privacy, PII Minimisation & Document/Session Isolation", () => {
+  test("maskPersonalDataForAi redacts emails, Indian phones, PAN/Aadhaar IDs, cards, and addresses while retaining warranty facts", () => {
+    const rawText = [
+      "Customer Name: Rahul Sharma",
+      "Email: rahul.sharma@example.com, Phone: +91 98765 43210",
+      "PAN: ABCDE1234F, Aadhaar: 2345 6789 0123",
+      "Card: 4111 2222 3333 4444",
+      "Shipping Address: 221B Residency Road, Bengaluru 560001",
+      "Product: Samsung Galaxy S24 5G (SM-S921B), S/N: TEST-S24-001, Invoice INV-2026-S24",
+      "Purchase Date: 2026-10-15, Duration: 12 months, Battery draining overnight",
+    ].join(" | ");
+
+    const masked = maskPersonalDataForAi(rawText);
+    assert.doesNotMatch(masked, /rahul\.sharma@example\.com/);
+    assert.doesNotMatch(masked, /98765\s*43210/);
+    assert.doesNotMatch(masked, /ABCDE1234F/);
+    assert.doesNotMatch(masked, /2345\s*6789\s*0123/);
+    assert.doesNotMatch(masked, /4111\s*2222\s*3333\s*4444/);
+    assert.doesNotMatch(masked, /221B Residency Road/);
+    assert.doesNotMatch(masked, /Rahul Sharma/);
+
+    // Preserves essential product & claim context
+    assert.match(masked, /SM-S921B/);
+    assert.match(masked, /TEST-S24-001/);
+    assert.match(masked, /INV-2026-S24/);
+    assert.match(masked, /2026-10-15/);
+    assert.match(masked, /12 months/);
+    assert.match(masked, /Battery draining overnight/);
+  });
+
+  test("sanitizeExtractionResult discards persisted customer_name PII while preserving invoice facts", () => {
+    const sanitized = sanitizeExtractionResult({
+      document_type: "invoice",
+      extraction_status: "success",
+      purchase: {
+        customer_name: "Priya Nair",
+        retailer_name: "Croma Retail",
+        invoice_number: "CRM-8842",
+        order_id: "ORD-991",
+        purchase_date: "2026-10-15",
+        delivery_date: null,
+        price: 65000,
+        currency: "INR",
+      },
+      product: {
+        name: "Galaxy S24 5G",
+        brand: "Samsung",
+        model: "SM-S921B",
+        serial_number: "SN-S24-9901",
+        category: "Smartphones",
+        quantity: 1,
+      },
+      warranty: {
+        provider: "Samsung",
+        type: "manufacturer",
+        duration_months: 12,
+        start_date: "2026-10-15",
+        end_date: "2027-10-14",
+        parts_coverage: null,
+        labour_coverage: null,
+        special_coverage: null,
+        exclusions: [],
+        conditions: [],
+        claim_procedure: null,
+        required_documents: [],
+        service_contacts: {},
+      },
+      field_confidence: {},
+      evidence: [
+        { field: "price", page_number: 1, source_quote: "Total ₹65,000" },
+        { field: "warranty_duration", page_number: 1, source_quote: "Samsung 12 months warranty 2026-10-15 to 2027-10-14" },
+      ],
+      missing_information: [],
+      conflicts: [],
+      verification_required: [],
+    });
+
+    assert.equal(sanitized.purchase.customer_name, null);
+    assert.equal(sanitized.purchase.currency, "INR");
+    assert.equal(sanitized.purchase.invoice_number, "CRM-8842");
+    assert.equal(sanitized.warranty.duration_months, 12);
+  });
+
+  test("Session cache cleanup & document deletion unlink product/warranty pointers cleanly", async () => {
+    // 1. Session cache wipe isolates previous user data cleanly
+    localStorage.setItem("warrantywise_user_v2", JSON.stringify({ consentAiProcessing: true }));
+    localStorage.setItem("warrantywise_products_v2_uid_alpha", JSON.stringify([{ id: "p_alpha" }]));
+    clearSessionBrowserCache("uid_alpha");
+    assert.equal(localStorage.getItem("warrantywise_user_v2"), null);
+    assert.equal(localStorage.getItem("warrantywise_products_v2_uid_alpha"), null);
+    assert.equal(getUserProfile().consentAiProcessing, false);
+
+    // 2. Unauthenticated real-mode document delete rejects honestly
+    setDemoMode(false);
+    await assert.rejects(() => deleteDocumentAsync("doc_unauth_1"), /Authentication required/i);
+
+    // 3. Demo mode document deletion removes document and updates linking on product & warranty
+    setDemoMode(true);
+    saveProduct({
+      id: "prod_docdel_1",
+      userId: "usr_demo_presentation",
+      name: "Monitor Pro",
+      brand: "Dell",
+      model: "U2723QE",
+      serialNumber: "DL-9988",
+      category: "Monitors",
+      purchaseDate: "2026-01-15",
+      retailer: "Dell Online",
+      purchasePrice: 48000,
+      currency: "INR",
+      invoiceNumber: "INV-DL-1",
+      warrantyId: "warr_docdel_1",
+      documentIds: ["doc_policy_del_1"],
+      createdAt: "2026-01-15T00:00:00Z",
+      updatedAt: "2026-01-15T00:00:00Z",
+      status: "active",
+    });
+    saveWarranty({
+      id: "warr_docdel_1",
+      productId: "prod_docdel_1",
+      userId: "usr_demo_presentation",
+      provider: "Dell India",
+      warrantyType: "manufacturer",
+      durationMonths: 36,
+      startDate: "2026-01-15",
+      endDate: "2029-01-14",
+      partsCoverage: "Panel covered",
+      labourCoverage: "On-site",
+      exclusions: [],
+      conditions: [],
+      claimProcedure: "",
+      requiredDocuments: [],
+      serviceContacts: {},
+      policyDocumentId: "doc_policy_del_1",
+      hasPolicyDocument: true,
+      verificationStatus: "verified_policy",
+      createdAt: "2026-01-15T00:00:00Z",
+      updatedAt: "2026-01-15T00:00:00Z",
+    });
+    saveDocument({
+      id: "doc_policy_del_1",
+      userId: "usr_demo_presentation",
+      productId: "prod_docdel_1",
+      fileName: "Dell_Warranty_Booklet.pdf",
+      fileSize: 12000,
+      mimeType: "application/pdf",
+      fileDataUrl: "",
+      documentType: "warranty_booklet",
+      uploadedAt: "2026-01-15T00:00:00Z",
+      verifiedByUser: true,
+    });
+
+    await deleteDocumentAsync("doc_policy_del_1");
+    assert.ok(!getDocuments().some((d) => d.id === "doc_policy_del_1"));
+    const prodAfter = getProducts().find((p) => p.id === "prod_docdel_1");
+    assert.ok(prodAfter && !prodAfter.documentIds.includes("doc_policy_del_1"));
+    const warrAfter = getWarranties().find((w) => w.id === "warr_docdel_1");
+    assert.ok(warrAfter && !warrAfter.policyDocumentId && warrAfter.hasPolicyDocument === false);
+    setDemoMode(false);
+  });
+
+  test("Express app sets hardened security headers without breaking API JSON routing", async () => {
+    const tempDist = fs.mkdtempSync(path.join(os.tmpdir(), "ww-hdr-"));
+    fs.writeFileSync(path.join(tempDist, "index.html"), "<!doctype html><html><body>OK</body></html>");
+    const app = createServerApp({ distPath: tempDist });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("x-powered-by"), null);
+      assert.equal(res.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+      assert.equal(res.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("permissions-policy"), "camera=(self)");
+    } finally {
+      server.close();
+      fs.rmSync(tempDist, { recursive: true, force: true });
+    }
   });
 });
 

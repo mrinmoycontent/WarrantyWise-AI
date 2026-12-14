@@ -474,21 +474,44 @@ export const ExtractionView: React.FC<ExtractionViewProps> = ({
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-8">
       {/* Page Header */}
-      <div className="pb-3 border-b border-slate-200">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
-          <FileScan className="w-4 h-4" />
-          <span>Module 1 Multimodal Vision Engine</span>
+      <div className="pb-4 border-b border-[#D8D5CE]">
+        <div className="text-[11px] font-semibold uppercase tracking-widest text-[#0F766E] mb-1">
+          Document Scanning &amp; Verification
         </div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
+        <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight">
           Document Extraction Engine
         </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl leading-relaxed">
-          Upload an invoice for purchase details or a separate warranty document for coverage terms. Missing information remains blank until verified.
+        <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl leading-relaxed">
+          Upload an invoice for purchase details or a separate warranty document for coverage terms. Missing fields remain blank until verified.
         </p>
       </div>
 
-      <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-4 text-xs text-blue-900">
-        <strong>Important:</strong> Upload the original invoice for purchase details. Upload a separate warranty card or booklet for coverage terms and exclusions. An invoice alone does not establish warranty duration or exclusions.
+      {!user.consentAiProcessing && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <strong>AI Document Scanning Disabled:</strong> Enable opt-in AI processing in Settings &amp; Privacy to run automated extraction, or enter your product details manually.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate("legal")}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold cursor-pointer"
+            >
+              AI Disclosure
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("settings")}
+              className="px-3 py-1.5 rounded-lg bg-[#0B132B] hover:bg-[#162145] text-white font-semibold cursor-pointer"
+            >
+              Open Settings
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-[#E4E2DD] bg-[#FAF9F6] p-4 text-xs text-slate-700">
+        <strong>Evidence Separation:</strong> Upload the original invoice for purchase details. Upload a separate warranty card or booklet for coverage terms and exclusions. An invoice alone does not confirm full warranty exclusions.
       </div>
 
       {/* Upload & Dropzone Area */}

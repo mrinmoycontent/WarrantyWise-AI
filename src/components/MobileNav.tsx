@@ -16,6 +16,7 @@ import {
   Clock,
   Wrench,
   Settings,
+  Scale,
   X,
   User,
 } from "lucide-react";
@@ -61,6 +62,8 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         return "Alerts & Reminders";
       case "settings":
         return "Settings & Privacy";
+      case "legal":
+        return "Privacy & Legal";
       case "landing":
         return "WarrantyWise AI";
       default:
@@ -238,6 +241,13 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               >
                 <Settings className="w-5 h-5 text-slate-600" />
                 <span>Settings & Privacy</span>
+              </button>
+              <button
+                onClick={() => handleNav("legal")}
+                className="w-full flex items-center gap-3 p-3 rounded-xl text-left text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Scale className="w-5 h-5 text-teal-700" />
+                <span>Privacy Policy & Legal</span>
               </button>
             </div>
 

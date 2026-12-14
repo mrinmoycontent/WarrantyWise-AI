@@ -32,6 +32,7 @@ import {
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import {
   deleteProductAsync,
+  deleteDocumentAsync,
   saveProductWithWarrantyAsync,
   saveDocumentAsync,
   saveServiceRecordAsync,
@@ -48,7 +49,10 @@ import {
   isPolicyDocumentType,
   isProofOfPurchaseType,
 } from "../utils/documentClassification.ts";
-import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
+import {
+  deriveWarrantyExpiryDate,
+  isWarrantyPolicyVerified,
+} from "../utils/warrantyExtraction.ts";
 import type {
   ProductItem,
   WarrantyRecord,
@@ -130,6 +134,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [docUploadError, setDocUploadError] = useState<string | null>(null);
   const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
   const [isDocUploading, setIsDocUploading] = useState(false);
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -227,14 +233,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     }
   };
 
-  const computeEndDateIfKnown = (start: string, months: number): string => {
-    if (!start || !start.trim() || !months || months <= 0) return "";
-    const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(start.trim());
-    if (!ymd) return "";
-    const dt = new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])));
-    if (Number.isNaN(dt.getTime())) return "";
-    dt.setUTCMonth(dt.getUTCMonth() + Math.floor(months));
-    return dt.toISOString().split("T")[0];
+  const handleDeleteLinkedDocument = async (docId: string) => {
+    if (deletingDocId) return;
+    setDeletingDocId(docId);
+    setDocUploadError(null);
+    setActionError(null);
+    try {
+      await deleteDocumentAsync(docId);
+      setConfirmDeleteDocId(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not delete document.";
+      setDocUploadError(msg);
+      setActionError(msg);
+    } finally {
+      setDeletingDocId(null);
+    }
   };
 
   // Open Edit Modal
@@ -730,7 +743,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <>
+              <div className="md:hidden space-y-3">
               {filteredProducts.map((p) => {
                 const warr = getWarranty(p.id, p.warrantyId);
                 const docs = getProductDocuments(p.id);
@@ -743,11 +757,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       setSelectedProduct(p);
                       setActiveDetailTab("specs");
                     }}
-                    className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-blue-300 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between group"
+                    className="bg-white rounded-xl border border-[#D8D5CE] p-4 hover:border-[#0B132B]/40 transition-colors cursor-pointer flex flex-col justify-between"
                   >
                     <div>
-                      <div className="flex items-start justify-between gap-2 mb-3">
-                        <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono truncate max-w-[150px]">
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider font-mono truncate max-w-[150px]">
                           {p.category}
                         </span>
                         <StatusBadge
@@ -757,61 +771,41 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         />
                       </div>
 
-                      <h3 className="font-bold text-sm text-slate-900 line-clamp-1 group-hover:text-blue-600 transition-colors">
+                      <h3 className="font-bold text-sm text-[#0B132B] line-clamp-1">
                         {p.name}
                       </h3>
                       <div className="text-xs text-slate-500 mt-0.5">
                         {p.brand} {p.model}
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
+                      <div className="mt-3 pt-2.5 border-t border-[#E4E2DD] space-y-1 text-xs text-slate-600">
                         <div className="flex justify-between">
                           <span className="text-slate-400">Serial No:</span>
                           <span className="font-mono text-slate-800">{p.serialNumber}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-400">Purchased:</span>
-                          <span className="font-mono text-slate-800">{p.purchaseDate}</span>
+                          <span className="font-mono text-slate-800">{p.purchaseDate || "Not specified"}</span>
                         </div>
                         <div className="flex justify-between">
-                          <span className="text-slate-400">Retailer:</span>
-                          <span className="text-slate-800 truncate max-w-[160px]">{p.retailer}</span>
+                          <span className="text-slate-400">Coverage End:</span>
+                          <span className="font-mono font-semibold text-slate-900">
+                            {warr?.endDate || (p.status === "pending_verification" ? "Pending" : "Not specified")}
+                          </span>
                         </div>
-                        {warr?.endDate ? (
-                          <div className="flex justify-between">
-                            <span className="text-slate-400">Coverage End:</span>
-                            <span className="font-mono font-semibold text-slate-900">{warr.endDate}</span>
-                          </div>
-                        ) : (
-                          <div className="flex justify-between text-slate-500 font-medium">
-                            <span>Warranty End:</span>
-                            <span>
-                              {p.status === "pending_verification" ? "Pending Verification" : "Not specified"}
-                            </span>
-                          </div>
-                        )}
                       </div>
                     </div>
 
-                    <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                        <span className="flex items-center gap-1">
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>{docs.length} Doc(s)</span>
-                        </span>
-                        {pClaims.length > 0 && (
-                          <span className="flex items-center gap-1 text-blue-600 font-semibold">
-                            · {pClaims.length} Claim
-                          </span>
-                        )}
-                      </div>
-
+                    <div className="mt-4 pt-2.5 border-t border-[#E4E2DD] flex items-center justify-between">
+                      <span className="text-[11px] text-slate-500">
+                        {docs.length} Doc(s){pClaims.length > 0 ? ` · ${pClaims.length} Claim` : ""}
+                      </span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={(e) => handleOpenEdit(p, e)}
-                          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
-                          title="Edit product information"
+                          className="p-1.5 text-slate-500 hover:text-[#0B132B] hover:bg-[#FAF9F6] rounded cursor-pointer"
+                          title="Edit product"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -822,7 +816,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                             onSelectProductForClaim(p);
                             onNavigate("claim-copilot");
                           }}
-                          className="px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition-colors cursor-pointer"
+                          className="px-2.5 py-1 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 cursor-pointer"
                         >
                           Copilot
                         </button>
@@ -841,6 +835,100 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 );
               })}
             </div>
+
+            <div className="hidden md:block bg-white rounded-xl border border-[#D8D5CE] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-[#FAF9F6] border-b border-[#D8D5CE] text-[11px] uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">Product &amp; Model</th>
+                      <th className="py-3 px-4 font-semibold">Serial / Retailer</th>
+                      <th className="py-3 px-4 font-semibold">Purchase Date</th>
+                      <th className="py-3 px-4 font-semibold">Warranty End</th>
+                      <th className="py-3 px-4 font-semibold">Status</th>
+                      <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E2DD]">
+                    {filteredProducts.map((p) => {
+                      const warr = getWarranty(p.id, p.warrantyId);
+                      const docs = getProductDocuments(p.id);
+                      const pClaims = getProductClaims(p.id);
+
+                      return (
+                        <tr
+                          key={p.id}
+                          onClick={() => {
+                            setSelectedProduct(p);
+                            setActiveDetailTab("specs");
+                          }}
+                          className="hover:bg-[#FAF9F6] transition-colors cursor-pointer group"
+                        >
+                          <td className="py-3.5 px-4">
+                            <div className="font-semibold text-sm text-[#0B132B] group-hover:text-[#1D4ED8] transition-colors">
+                              {p.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {p.brand}{p.model ? ` · ${p.model}` : ""} · {docs.length} doc(s){pClaims.length > 0 ? ` · ${pClaims.length} claim(s)` : ""}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="font-mono text-slate-800">{p.serialNumber || "Not specified"}</div>
+                            <div className="text-[11px] text-slate-500 truncate max-w-[180px]">{p.retailer || "—"}</div>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                            {p.purchaseDate || "—"}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-semibold text-[#0B132B] whitespace-nowrap">
+                            {warr?.endDate || (p.status === "pending_verification" ? "Pending" : "Not set")}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <StatusBadge
+                              status={p.status}
+                              size="sm"
+                              policyVerified={isWarrantyPolicyVerified(warr, docs)}
+                            />
+                          </td>
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenEdit(p, e)}
+                                className="p-1.5 text-slate-500 hover:text-[#0B132B] hover:bg-white rounded border border-transparent hover:border-[#D8D5CE] cursor-pointer"
+                                title="Edit product details"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectProductForClaim(p);
+                                  onNavigate("claim-copilot");
+                                }}
+                                className="px-2.5 py-1 text-xs font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                              >
+                                Copilot
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleRequestDelete(p, e)}
+                                disabled={isDeletingProduct}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer disabled:opacity-40"
+                                title="Delete product"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            </>
           )}
         </>
       )}
@@ -1259,20 +1347,54 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     getProductDocuments(selectedProduct.id).map((doc) => (
                       <div
                         key={doc.id}
-                        className="p-3 rounded-lg border border-slate-200 flex items-center justify-between text-xs hover:bg-slate-50"
+                        className="p-3 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-[#FAF9F6]"
                       >
-                        <div className="flex items-center gap-2.5">
-                          <FileText className="w-4 h-4 text-blue-600" />
-                          <div>
-                            <span className="font-semibold text-slate-900">{doc.fileName}</span>
-                            <div className="text-[10px] text-slate-400">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
+                          <div className="min-w-0">
+                            <span className="font-semibold text-[#0B132B] block truncate">{doc.fileName}</span>
+                            <div className="text-[10px] text-slate-500">
                               Uploaded {doc.uploadedAt ? new Date(doc.uploadedAt).toLocaleDateString() : "Recently"}
                             </div>
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
-                          {getDocumentRoleLabel(doc.documentType)}
-                        </span>
+
+                        <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700">
+                            {getDocumentRoleLabel(doc.documentType)}
+                          </span>
+
+                          {confirmDeleteDocId === doc.id ? (
+                            <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                              <button
+                                type="button"
+                                disabled={deletingDocId === doc.id}
+                                onClick={() => void handleDeleteLinkedDocument(doc.id)}
+                                className="font-bold text-rose-700 hover:underline cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingDocId === doc.id ? "Removing..." : "Confirm Delete"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingDocId === doc.id}
+                                onClick={() => setConfirmDeleteDocId(null)}
+                                className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteDocId(doc.id)}
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                              title="Remove document and cloud file"
+                              aria-label={`Remove ${doc.fileName}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))
                   )}
@@ -1664,7 +1786,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         const nextMonths = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
                         const derivedEnd =
                           nextMonths > 0 && editForm.startDate
-                            ? computeEndDateIfKnown(editForm.startDate, nextMonths)
+                            ? deriveWarrantyExpiryDate(editForm.startDate, nextMonths)
                             : editForm.endDate;
                         setEditForm({
                           ...editForm,
@@ -1685,7 +1807,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         const nextStart = e.target.value;
                         const derivedEnd =
                           editForm.durationMonths > 0 && nextStart
-                            ? computeEndDateIfKnown(nextStart, editForm.durationMonths)
+                            ? deriveWarrantyExpiryDate(nextStart, editForm.durationMonths)
                             : "";
                         setEditForm({
                           ...editForm,

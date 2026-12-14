@@ -4,7 +4,7 @@
  */
 
 import React from "react";
-import { Bell, Sparkles, Plus, FileScan, CheckCircle2, Play, PowerOff, ShieldCheck } from "lucide-react";
+import { Bell, FileScan, Plus, Play, PowerOff, Scale } from "lucide-react";
 import type { NavView } from "./Sidebar.tsx";
 import type { UserProfile } from "../types/warranty.ts";
 
@@ -29,129 +29,132 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleDemoMode,
   onOpenAuth,
 }) => {
-  const getBreadcrumbs = () => {
+  const getBreadcrumbs = (): [string, string] => {
     switch (currentView) {
       case "dashboard":
-        return ["Workspace", "Dashboard"];
+        return ["Overview", "Dashboard"];
       case "products":
-        return ["Registry", "Products & Warranties"];
+        return ["Registry", "My Products"];
       case "add-product":
-        return ["Registry", "Add New Product"];
+        return ["Registry", "Register Product"];
       case "extraction":
-        return ["Engines", "Document Extraction"];
+        return ["Workflows", "Document Scanner"];
       case "claim-copilot":
-        return ["Engines", "Autonomous Claim Copilot"];
+        return ["Workflows", "Claim Copilot"];
       case "warranty-intelligence":
-        return ["Intelligence", "Coverage & Clauses"];
+        return ["Overview", "Warranty Details"];
       case "claim-history":
-        return ["Vault", "Claims Vault"];
+        return ["Workflows", "Claim History"];
       case "service-history":
-        return ["Vault", "Service History"];
+        return ["Workflows", "Service History"];
       case "notifications":
-        return ["System", "Alerts & Reminders"];
+        return ["Account", "Alerts & Reminders"];
       case "settings":
-        return ["Preferences", "Settings & Privacy"];
+        return ["Account", "Settings & Privacy"];
+      case "legal":
+        return ["Trust", "Privacy & Legal"];
       case "landing":
-        return ["Home", "Overview"];
+        return ["Overview", "Product Overview"];
       default:
-        return ["Workspace", "Dashboard"];
+        return ["Overview", "Dashboard"];
     }
   };
 
-  const breadcrumbs = getBreadcrumbs();
+  const [section, pageTitle] = getBreadcrumbs();
 
   return (
-    <header className="hidden lg:flex items-center justify-between h-16 px-8 border-b border-slate-200 bg-white sticky top-0 z-20">
-      {/* Breadcrumb Trail */}
+    <header className="hidden lg:flex items-center justify-between h-14 px-8 border-b border-[#D8D5CE] bg-white sticky top-0 z-20">
       <div className="flex items-center gap-2 text-xs">
-        <span className="text-slate-400 font-medium">{breadcrumbs[0]}</span>
+        <span className="text-slate-500 font-medium">{section}</span>
         <span className="text-slate-300">/</span>
-        <span className="text-slate-900 font-semibold tracking-tight">{breadcrumbs[1]}</span>
+        <span className="text-[#0B132B] font-semibold tracking-tight">{pageTitle}</span>
 
-        {/* Quiet AI Model indicator */}
-        <span className="ml-4 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-100">
-          <Sparkles className="w-3 h-3 text-blue-600" />
-          <span>Gemini Flash</span>
-        </span>
+        {!geminiReady && (
+          <span className="ml-3 px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+            AI Key Unconfigured
+          </span>
+        )}
 
-        {/* Demo Mode Badge */}
         {isDemoMode && (
-          <span className="ml-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-            <span>🎭 Demo Mode Active</span>
+          <span className="ml-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-300">
+            Demo Mode Active
           </span>
         )}
       </div>
 
-      {/* Right Action Zone */}
-      <div className="flex items-center gap-3">
-        {/* Demo Mode Presentation Toggle (Requirement 7) */}
+      <div className="flex items-center gap-2.5">
         {onToggleDemoMode && (
           <button
+            type="button"
             onClick={() => onToggleDemoMode(!isDemoMode)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer border ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer border ${
               isDemoMode
-                ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
-                : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                ? "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                : "bg-[#FAF9F6] text-slate-700 border-[#D8D5CE] hover:bg-slate-100"
             }`}
-            title={isDemoMode ? "Exit Presentation Demo Mode" : "Switch to Presentation Demo Mode"}
+            title={isDemoMode ? "Exit Demo Presentation Mode" : "View illustrative demo records"}
           >
-            {isDemoMode ? (
-              <>
-                <PowerOff className="w-3.5 h-3.5 text-amber-700" />
-                <span>Exit Demo</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3.5 h-3.5 text-slate-600" />
-                <span>Demo Mode</span>
-              </>
-            )}
+            {isDemoMode ? <PowerOff className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            <span>{isDemoMode ? "Exit Demo" : "Demo Mode"}</span>
           </button>
         )}
 
-        {/* Quick Scan Action */}
         <button
+          type="button"
           onClick={() => onNavigate("extraction")}
-          className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0B132B] bg-[#FAF9F6] hover:bg-slate-100 border border-[#D8D5CE] rounded-lg transition-colors cursor-pointer"
         >
-          <FileScan className="w-3.5 h-3.5 text-slate-600" />
+          <FileScan className="w-3.5 h-3.5 text-[#0F766E]" />
           <span>Scan Document</span>
         </button>
 
-        {/* New Claim Action */}
         <button
+          type="button"
           onClick={() => onNavigate("claim-copilot")}
-          className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition-colors cursor-pointer"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Plus className="w-3.5 h-3.5" />
           <span>New Claim</span>
         </button>
 
-        <div className="h-4 w-px bg-slate-200 mx-1" />
+        <div className="h-4 w-px bg-[#E4E2DD] mx-0.5" />
 
-        {/* Notification Bell */}
         <button
+          type="button"
+          onClick={() => onNavigate("legal")}
+          className="p-2 rounded-lg text-slate-500 hover:text-[#0B132B] hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+          aria-label="Privacy & Legal Documents"
+          title="Privacy Policy & Legal"
+        >
+          <Scale className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => onNavigate("notifications")}
-          className="relative p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+          className="relative p-2 rounded-lg text-slate-500 hover:text-[#0B132B] hover:bg-[#FAF9F6] transition-colors cursor-pointer"
           aria-label="Notifications"
+          title="Alerts & Reminders"
         >
           <Bell className="w-4 h-4" />
           {unreadCount > 0 && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white" />
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#0F766E] ring-2 ring-white" />
           )}
         </button>
 
-        {/* User Account / Firebase Cloud Sync */}
         {onOpenAuth && (
           <button
+            type="button"
             onClick={onOpenAuth}
-            className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-medium text-slate-800 transition-colors cursor-pointer border border-slate-200"
-            title="Manage your account"
+            className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 bg-[#FAF9F6] hover:bg-slate-100 rounded-lg text-xs font-medium text-[#0B132B] transition-colors cursor-pointer border border-[#D8D5CE]"
+            title="Sign in or manage your account"
           >
-            <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-[10px] flex items-center justify-center">
-              {user.displayName ? user.displayName.slice(0, 1).toUpperCase() : "U"}
+            <div className="w-6 h-6 rounded-full bg-[#0B132B] text-white font-semibold text-[10px] flex items-center justify-center">
+              {(user.displayName || "U").slice(0, 1).toUpperCase()}
             </div>
-            <span className="max-w-[100px] truncate">{user.displayName ? user.displayName.split(" ")[0] : "Account"}</span>
+            <span className="max-w-[100px] truncate">
+              {user.id === "usr_guest" ? "Sign In" : user.displayName.split(" ")[0]}
+            </span>
           </button>
         )}
       </div>

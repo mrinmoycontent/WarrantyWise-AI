@@ -19,6 +19,10 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function validOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
     // 2. User Profiles - PII protected, strictly owner-only access
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -27,10 +31,19 @@ service cloud.firestore {
       allow create: if isValidId(userId) && isOwner(userId)
         && request.resource.data.id == userId
         && request.resource.data.email is string
-        && request.resource.data.email.size() <= 150;
+        && request.resource.data.email.size() <= 150
+        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100))
+        && validOptionalBool(request.resource.data, 'consentAiProcessing')
+        && validOptionalBool(request.resource.data, 'emailNotifications');
 
       allow update: if isValidId(userId) && isOwner(userId)
-        && request.resource.data.id == userId;
+        && request.resource.data.id == userId
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 150
+        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100))
+        && validOptionalBool(request.resource.data, 'consentAiProcessing')
+        && validOptionalBool(request.resource.data, 'emailNotifications')
+        && (!('expiryAlertThresholdDays' in request.resource.data) || (request.resource.data.expiryAlertThresholdDays is number && request.resource.data.expiryAlertThresholdDays >= 1 && request.resource.data.expiryAlertThresholdDays <= 365));
 
       allow delete: if isValidId(userId) && isOwner(userId);
 
@@ -47,7 +60,12 @@ service cloud.firestore {
           && request.resource.data.brand.size() <= 100;
 
         allow update: if isValidId(userId) && isValidId(productId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 200
+          && request.resource.data.brand is string
+          && request.resource.data.brand.size() <= 100;
 
         allow delete: if isValidId(userId) && isValidId(productId) && isOwner(userId);
       }
@@ -62,7 +80,9 @@ service cloud.firestore {
           && request.resource.data.provider.size() <= 150;
 
         allow update: if isValidId(userId) && isValidId(warrantyId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && request.resource.data.provider is string
+          && request.resource.data.provider.size() <= 150;
 
         allow delete: if isValidId(userId) && isValidId(warrantyId) && isOwner(userId);
       }
@@ -77,7 +97,9 @@ service cloud.firestore {
           && request.resource.data.title.size() <= 250;
 
         allow update: if isValidId(userId) && isValidId(claimId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && request.resource.data.title is string
+          && request.resource.data.title.size() <= 250;
 
         allow delete: if isValidId(userId) && isValidId(claimId) && isOwner(userId);
       }
@@ -89,10 +111,14 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(documentId) && isOwner(userId)
           && request.resource.data.userId == userId
           && request.resource.data.fileName is string
-          && request.resource.data.fileName.size() <= 255;
+          && request.resource.data.fileName.size() <= 255
+          && (!('fileDataUrl' in request.resource.data) || (request.resource.data.fileDataUrl is string && request.resource.data.fileDataUrl.size() == 0));
 
         allow update: if isValidId(userId) && isValidId(documentId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && request.resource.data.fileName is string
+          && request.resource.data.fileName.size() <= 255
+          && (!('fileDataUrl' in request.resource.data) || (request.resource.data.fileDataUrl is string && request.resource.data.fileDataUrl.size() == 0));
 
         allow delete: if isValidId(userId) && isValidId(documentId) && isOwner(userId);
       }
@@ -102,10 +128,14 @@ service cloud.firestore {
         allow read: if isValidId(userId) && isOwner(userId);
 
         allow create: if isValidId(userId) && isValidId(serviceId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && (!('serviceProvider' in request.resource.data) || (request.resource.data.serviceProvider is string && request.resource.data.serviceProvider.size() <= 200))
+          && (!('technicianNotes' in request.resource.data) || (request.resource.data.technicianNotes is string && request.resource.data.technicianNotes.size() <= 5000));
 
         allow update: if isValidId(userId) && isValidId(serviceId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && (!('serviceProvider' in request.resource.data) || (request.resource.data.serviceProvider is string && request.resource.data.serviceProvider.size() <= 200))
+          && (!('technicianNotes' in request.resource.data) || (request.resource.data.technicianNotes is string && request.resource.data.technicianNotes.size() <= 5000));
 
         allow delete: if isValidId(userId) && isValidId(serviceId) && isOwner(userId);
       }
@@ -115,10 +145,14 @@ service cloud.firestore {
         allow read: if isValidId(userId) && isOwner(userId);
 
         allow create: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 250))
+          && (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 2000));
 
         allow update: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
-          && request.resource.data.userId == userId;
+          && request.resource.data.userId == userId
+          && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 250))
+          && (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 2000));
 
         allow delete: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
       }

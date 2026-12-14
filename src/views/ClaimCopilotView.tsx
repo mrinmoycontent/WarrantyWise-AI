@@ -458,50 +458,73 @@ Review and approve the editable letter before external use. Warranty decisions r
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-8">
       {/* Page Header */}
-      <div className="pb-3 border-b border-slate-200">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
-          <Sparkles className="w-4 h-4" />
-          <span>Module 2 Autonomous Claim Copilot</span>
+      <div className="pb-4 border-b border-[#D8D5CE]">
+        <div className="text-[11px] font-semibold uppercase tracking-widest text-[#0F766E] mb-1">
+          Claim Preparation &amp; Evidence Adjudication
         </div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950 tracking-tight">
+        <h1 className="text-2xl sm:text-3xl font-bold text-[#0B132B] tracking-tight">
           Evidence-Based Claim Copilot
         </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-3xl leading-relaxed">
-          Diagnostic reasoning engine adhering to strict consumer warranty guidelines: verified document clause citations, 4-tier coverage separation, policy-backed evidence checklists, safe practical next steps, and comprehensive final assessments.
+        <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-3xl leading-relaxed">
+          Evaluate reported symptoms against your saved invoice and policy records, verify evidence requirements, and draft an editable claim letter.
         </p>
       </div>
 
-      {/* 5 Core Principles Banner */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
-        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5" /> 1. Policy Evidence
+      {!user.consentAiProcessing && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <strong>AI Processing Consent Required:</strong> AI claim analysis is off by default. Review the AI Processing Disclosure and enable consent in Settings &amp; Privacy to run Copilot evaluations.
           </div>
-          <div className="text-[11px] text-slate-600">Exact page & quote citations from verified docs only.</div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate("legal")}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold cursor-pointer"
+            >
+              AI Disclosure
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("settings")}
+              className="px-3 py-1.5 rounded-lg bg-[#0B132B] hover:bg-[#162145] text-white font-semibold cursor-pointer"
+            >
+              Open Settings
+            </button>
+          </div>
         </div>
-        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 flex items-center gap-1">
-            <Info className="w-3.5 h-3.5" /> 2. 4-Tier Coverage
+      )}
+
+      {/* Adjudication Framework Principles */}
+      <div className="bg-white rounded-xl border border-[#D8D5CE] grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DD] text-xs">
+        <div className="p-3.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#0F766E] flex items-center gap-1">
+            <ShieldCheck className="w-3.5 h-3.5" /> Policy Grounding
           </div>
-          <div className="text-[11px] text-slate-600">Potential exclusions are never automatic rejections.</div>
+          <div className="text-[11px] text-slate-600">Verbatim citations from uploaded policy text only.</div>
         </div>
-        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
-            <FileText className="w-3.5 h-3.5" /> 3. Evidence Rigor
+        <div className="p-3.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#1D4ED8] flex items-center gap-1">
+            <Info className="w-3.5 h-3.5" /> 4-Tier Coverage
           </div>
-          <div className="text-[11px] text-slate-600">Items only marked required if mandated by policy.</div>
+          <div className="text-[11px] text-slate-600">Potential exclusions never force automatic rejection.</div>
         </div>
-        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 flex items-center gap-1">
-            <ShieldAlert className="w-3.5 h-3.5" /> 4. Safe Next Steps
+        <div className="p-3.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#0B132B] flex items-center gap-1">
+            <FileText className="w-3.5 h-3.5" /> Evidence Rigor
           </div>
-          <div className="text-[11px] text-slate-600">Product-specific precautions & written return instructions first.</div>
+          <div className="text-[11px] text-slate-600">Items marked required only when policy mandates it.</div>
         </div>
-        <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1 col-span-2 sm:col-span-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-purple-700 flex items-center gap-1">
-            <UserCheck className="w-3.5 h-3.5" /> 5. Final Assessment
+        <div className="p-3.5 space-y-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1">
+            <ShieldAlert className="w-3.5 h-3.5" /> Safe Actions
           </div>
-          <div className="text-[11px] text-slate-600">Evidence completeness & mandatory user verification check.</div>
+          <div className="text-[11px] text-slate-600">Category-specific guidance &amp; written return instructions.</div>
+        </div>
+        <div className="p-3.5 space-y-1 col-span-2 sm:col-span-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1">
+            <UserCheck className="w-3.5 h-3.5" /> Human Sign-Off
+          </div>
+          <div className="text-[11px] text-slate-600">Mandatory draft review before external dispatch.</div>
         </div>
       </div>
 
@@ -753,14 +776,14 @@ Review and approve the editable letter before external use. Warranty decisions r
             <FinalAssessmentCard finalAssessment={analysis.final_assessment} />
           )}
 
-          {/* SECTION 2: SEPARATED 4-TIER COVERAGE ASSESSMENT */}
+          {/* Separated 4-Tier Coverage Assessment */}
           {analysis.coverage_assessment && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-blue-600">
-                  Requirement 2
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                  Coverage Review
                 </span>
-                <h3 className="text-lg font-bold text-slate-950">
+                <h3 className="text-lg font-bold text-[#0B132B]">
                   Separated Coverage Adjudication
                 </h3>
               </div>
@@ -771,27 +794,27 @@ Review and approve the editable letter before external use. Warranty decisions r
             </div>
           )}
 
-          {/* SECTION 3: 4-TIER EVIDENCE CHECKLIST */}
+          {/* Evidence Checklist */}
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-600">
-                Requirement 3
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                Documentation
               </span>
-              <h3 className="text-lg font-bold text-slate-950">
+              <h3 className="text-lg font-bold text-[#0B132B]">
                 Evidence Verification Checklist
               </h3>
             </div>
             <EvidenceChecklistView items={analysis.evidence_checklist} />
           </div>
 
-          {/* SECTION 4: SAFE PRACTICAL NEXT ACTIONS */}
+          {/* Safe Next Actions */}
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-600">
-                Requirement 4
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                Precautions
               </span>
-              <h3 className="text-lg font-bold text-slate-950">
-                Safe Next Actions & Dispatch Guidance
+              <h3 className="text-lg font-bold text-[#0B132B]">
+                Safe Next Actions &amp; Dispatch Guidance
               </h3>
             </div>
             <SafeActionsView
@@ -804,15 +827,15 @@ Review and approve the editable letter before external use. Warranty decisions r
             />
           </div>
 
-          {/* SECTION 1: VERIFIED POLICY CITATIONS INVENTORY */}
+          {/* Verified Policy Citations Inventory */}
           {analysis.final_assessment?.supporting_clauses && analysis.final_assessment.supporting_clauses.length > 0 && (
-            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+            <div className="bg-white rounded-xl border border-[#D8D5CE] p-6 space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-[#E4E2DD]">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-600">
-                    Requirement 1
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                    Source Excerpts
                   </span>
-                  <h3 className="text-base font-bold text-slate-950">
+                  <h3 className="text-base font-bold text-[#0B132B]">
                     Policy Evidence Citations
                   </h3>
                 </div>

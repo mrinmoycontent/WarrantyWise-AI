@@ -8,8 +8,15 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updateProfile as fbUpdateAuthProfile,
+  reauthenticateWithPopup,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  deleteUser,
   signOut as fbSignOut,
-  onAuthStateChanged,
   User as FirebaseUser,
 } from "firebase/auth";
 import {
@@ -109,3 +116,51 @@ export async function signInWithGoogle(): Promise<FirebaseUser> {
 export async function signOutUser(): Promise<void> {
   await fbSignOut(auth);
 }
+
+/** Converts Firebase Auth error codes into safe, clear messages without exposing internals. */
+export function formatAuthError(err: unknown, fallback = "Authentication failed. Please try again."): string {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code || "")
+      : "";
+  switch (code) {
+    case "auth/invalid-email":
+      return "Please enter a valid email address.";
+    case "auth/user-disabled":
+      return "This account has been disabled. Contact support for assistance.";
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+    case "auth/invalid-credential":
+      return "Incorrect email or password. Check your credentials or use Reset Password.";
+    case "auth/email-already-in-use":
+      return "An account with this email already exists. Try signing in instead.";
+    case "auth/weak-password":
+      return "Choose a stronger password (at least 8 characters recommended).";
+    case "auth/too-many-requests":
+      return "Too many sign-in attempts. Wait a few minutes and try again.";
+    case "auth/popup-closed-by-user":
+      return "Google sign-in window was closed before completing authentication.";
+    case "auth/popup-blocked":
+      return "Sign-in popup was blocked by your browser. Allow popups for this site and retry.";
+    case "auth/operation-not-allowed":
+      return "Email/password sign-in is not yet enabled on the Firebase project. Use Google Sign-In or enable Email/Password in Firebase Authentication.";
+    case "auth/requires-recent-login":
+      return "For security, please re-authenticate before deleting your account.";
+    case "auth/network-request-failed":
+      return "Network error while contacting authentication service. Check your connection.";
+    default:
+      return fallback;
+  }
+}
+
+export {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  fbUpdateAuthProfile,
+  reauthenticateWithPopup,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  deleteUser,
+};
+export type { FirebaseUser };

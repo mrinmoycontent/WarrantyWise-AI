@@ -4,19 +4,28 @@
  */
 
 import React, { createContext, useContext, useEffect, useState, ReactNode } from "react";
-import {
-  onAuthStateChanged,
-  User as FirebaseUser,
-  signInWithPopup,
-  signOut as fbSignOut,
-} from "firebase/auth";
+import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "../services/firebase.ts";
-import { auth, googleProvider } from "../services/firebase.ts";
+import {
+  db,
+  auth,
+  googleProvider,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  fbUpdateAuthProfile,
+  reauthenticateWithPopup,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  formatAuthError,
+  type FirebaseUser,
+} from "../services/firebase.ts";
 import {
   getUserProfile,
   cacheUserProfileLocally,
   saveUserProfileAsync,
+  clearSessionBrowserCache,
+  deleteAccountAndAllDataAsync,
 } from "../services/storageService.ts";
 import type { UserProfile } from "../types/warranty.ts";
 
@@ -28,8 +37,12 @@ interface AuthContextType {
   isAuthenticated: boolean;
   error: string | null;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   updateProfile: (updated: Partial<UserProfile>) => Promise<void>;
+  deleteAccount: (passwordForReauth?: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -42,23 +55,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Listen to Firebase Authentication state changes
     const unsubscribe = onAuthStateChanged(
       auth,
       async (fbUser) => {
         setLoading(true);
         setFirebaseUser(fbUser);
         if (fbUser) {
-          // Read local user-scoped cache immediately to ensure persisted preferences are retained
-          const cached = getUserProfile();
+          // Read only this UID's local profile cache (never cross-contaminate across accounts)
+          const perUidRaw = (() => {
+            try {
+              const raw = localStorage.getItem(`warrantywise_user_v2_${fbUser.uid}`);
+              return raw ? (JSON.parse(raw) as Partial<UserProfile>) : {};
+            } catch {
+              return {};
+            }
+          })();
+
           const initialUser: UserProfile = {
             id: fbUser.uid,
-            displayName: fbUser.displayName || cached.displayName || "Google Account User",
-            email: fbUser.email || cached.email || "",
-            createdAt: fbUser.metadata.creationTime || cached.createdAt || new Date().toISOString(),
-            consentAiProcessing: Boolean(cached.consentAiProcessing),
-            emailNotifications: Boolean(cached.emailNotifications),
-            expiryAlertThresholdDays: Number(cached.expiryAlertThresholdDays) || 30,
+            displayName: fbUser.displayName || perUidRaw.displayName || "Account Holder",
+            email: fbUser.email || perUidRaw.email || "",
+            createdAt: fbUser.metadata.creationTime || perUidRaw.createdAt || new Date().toISOString(),
+            consentAiProcessing: Boolean(perUidRaw.consentAiProcessing),
+            emailNotifications: Boolean(perUidRaw.emailNotifications),
+            expiryAlertThresholdDays: Number(perUidRaw.expiryAlertThresholdDays) || 30,
           };
           setUser(initialUser);
 
@@ -71,36 +91,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 displayName: fbUser.displayName || saved.displayName || initialUser.displayName,
                 email: fbUser.email || saved.email || initialUser.email,
                 createdAt: saved.createdAt || initialUser.createdAt,
-                consentAiProcessing: saved.consentAiProcessing !== undefined
-                  ? Boolean(saved.consentAiProcessing)
-                  : initialUser.consentAiProcessing,
-                emailNotifications: saved.emailNotifications !== undefined
-                  ? Boolean(saved.emailNotifications)
-                  : initialUser.emailNotifications,
-                expiryAlertThresholdDays: saved.expiryAlertThresholdDays !== undefined
-                  ? Number(saved.expiryAlertThresholdDays)
-                  : initialUser.expiryAlertThresholdDays,
+                consentAiProcessing:
+                  saved.consentAiProcessing !== undefined ? Boolean(saved.consentAiProcessing) : false,
+                emailNotifications:
+                  saved.emailNotifications !== undefined ? Boolean(saved.emailNotifications) : false,
+                expiryAlertThresholdDays:
+                  saved.expiryAlertThresholdDays !== undefined
+                    ? Number(saved.expiryAlertThresholdDays)
+                    : 30,
               };
               setUser(loadedProfile);
               cacheUserProfileLocally(loadedProfile);
             } else {
-              // Initial user profile doc in Firestore
-              await saveUserProfileAsync(initialUser).catch((err) => {
-                console.warn("Could not seed initial profile to Firestore:", err);
+              // Seed new user profile with safe default consent = false
+              const cleanInitial: UserProfile = {
+                ...initialUser,
+                consentAiProcessing: false,
+                emailNotifications: false,
+                expiryAlertThresholdDays: 30,
+              };
+              await saveUserProfileAsync(cleanInitial).catch(() => {
+                // Non-blocking profile seed retry
               });
             }
-          } catch (profileError) {
-            console.warn("Could not load account preferences from Firestore; using local preferences:", profileError);
+          } catch {
+            // Retain cached UID-scoped preferences silently without logging PII
           }
         } else {
-          const guest = getUserProfile();
-          setUser(guest);
+          setUser(getUserProfile());
         }
         setLoading(false);
       },
       (authError) => {
-        console.error("Firebase auth state error:", authError);
-        setError(authError.message);
+        const msg = formatAuthError(authError, "Unable to verify sign-in status.");
+        setError(msg);
         setLoading(false);
       }
     );
@@ -114,30 +138,68 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
-      console.error("Google sign in failure:", err);
-      const msg = err instanceof Error ? err.message : "Failed to sign in with Google";
+      const msg = formatAuthError(err, "Failed to sign in with Google.");
       setError(msg);
-      throw err;
+      throw new Error(msg);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const signInWithEmail = async (email: string, password: string) => {
+    setError(null);
+    setLoading(true);
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+    } catch (err: unknown) {
+      const msg = formatAuthError(err, "Could not sign in with email and password.");
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signUpWithEmail = async (email: string, password: string, displayName: string) => {
+    setError(null);
+    setLoading(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const cleanName = displayName.trim();
+      if (cleanName) {
+        await fbUpdateAuthProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+    } catch (err: unknown) {
+      const msg = formatAuthError(err, "Could not create account.");
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resetPassword = async (email: string) => {
+    setError(null);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+    } catch (err: unknown) {
+      const msg = formatAuthError(err, "Could not send password reset email.");
+      setError(msg);
+      throw new Error(msg);
     }
   };
 
   const signOut = async () => {
     setLoading(true);
     setError(null);
+    const activeUid = auth.currentUser?.uid;
     try {
       await fbSignOut(auth);
-      // Clear active session keys
-      localStorage.removeItem("warrantywise_user_v2");
-
+      clearSessionBrowserCache(activeUid);
       setFirebaseUser(null);
-      const guest = getUserProfile();
-      setUser(guest);
+      setUser(getUserProfile());
     } catch (err: unknown) {
-      console.error("Sign out failure:", err);
-      const msg = err instanceof Error ? err.message : "Failed to sign out";
-      setError(msg);
+      setError(formatAuthError(err, "Failed to sign out."));
     } finally {
       setLoading(false);
     }
@@ -147,10 +209,46 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const newProfile: UserProfile = {
       ...user,
       ...updated,
-      id: user.id || firebaseUser?.uid || "usr_guest",
+      id: firebaseUser?.uid || user.id || "usr_guest",
     };
-    setUser(newProfile);
     await saveUserProfileAsync(newProfile);
+    setUser(newProfile);
+  };
+
+  const deleteAccount = async (passwordForReauth?: string): Promise<void> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error("Please sign in before deleting your account.");
+    }
+    try {
+      await deleteAccountAndAllDataAsync();
+    } catch (err: unknown) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code || "")
+          : "";
+      if (code === "auth/requires-recent-login") {
+        const providerIds = current.providerData.map((p) => p.providerId);
+        if (providerIds.includes("password") && passwordForReauth && current.email) {
+          const cred = EmailAuthProvider.credential(current.email, passwordForReauth);
+          await reauthenticateWithCredential(current, cred);
+          await deleteAccountAndAllDataAsync();
+        } else if (providerIds.includes("google.com")) {
+          await reauthenticateWithPopup(current, googleProvider);
+          await deleteAccountAndAllDataAsync();
+        } else {
+          throw new Error(
+            passwordForReauth
+              ? "Re-authentication failed. Please sign out, sign back in, and retry account deletion."
+              : "REAUTH_PASSWORD_REQUIRED"
+          );
+        }
+      } else {
+        throw err;
+      }
+    }
+    setFirebaseUser(null);
+    setUser(getUserProfile());
   };
 
   const clearError = () => setError(null);
@@ -165,8 +263,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         isAuthenticated: !!firebaseUser,
         error,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        resetPassword,
         signOut,
         updateProfile,
+        deleteAccount,
         clearError,
       }}
     >

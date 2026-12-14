@@ -122,16 +122,58 @@ async function requireFirebaseUser(req: Request, res: Response, next: NextFuncti
 }
 
 const requestWindows = new Map<string, { startedAt: number; count: number }>();
+const ipWindows = new Map<string, { startedAt: number; count: number }>();
+const RATE_WINDOW_MS = 60_000;
+const MAX_AUTH_AI_REQ_PER_MIN = 20;
+const MAX_IP_API_REQ_PER_MIN = 120;
+
+function pruneExpiredRateEntries(store: Map<string, { startedAt: number; count: number }>, now: number) {
+  if (store.size < 250) return;
+  for (const [key, entry] of store.entries()) {
+    if (now - entry.startedAt >= RATE_WINDOW_MS) {
+      store.delete(key);
+    }
+  }
+}
+
+function limitPublicApiRequests(req: Request, res: Response, next: NextFunction) {
+  const ip = (req.ip || req.socket?.remoteAddress || "unknown").slice(0, 64);
+  const now = Date.now();
+  pruneExpiredRateEntries(ipWindows, now);
+
+  const existing = ipWindows.get(ip);
+  if (!existing || now - existing.startedAt >= RATE_WINDOW_MS) {
+    ipWindows.set(ip, { startedAt: now, count: 1 });
+    next();
+    return;
+  }
+  if (existing.count >= MAX_IP_API_REQ_PER_MIN) {
+    res.setHeader("Retry-After", "60");
+    res.status(429).json({
+      error: "Too many API requests from this network address. Please wait briefly and try again.",
+      code: "GEMINI_QUOTA_EXCEEDED",
+    });
+    return;
+  }
+  existing.count += 1;
+  next();
+}
+
+apiRouter.use(limitPublicApiRequests);
+
 function limitAuthenticatedRequests(_req: Request, res: Response, next: NextFunction) {
   const uid = String(res.locals.firebaseUid || "");
   const now = Date.now();
+  pruneExpiredRateEntries(requestWindows, now);
+
   const existing = requestWindows.get(uid);
-  if (!existing || now - existing.startedAt >= 60_000) {
+  if (!existing || now - existing.startedAt >= RATE_WINDOW_MS) {
     requestWindows.set(uid, { startedAt: now, count: 1 });
     next();
     return;
   }
-  if (existing.count >= 20) {
+  if (existing.count >= MAX_AUTH_AI_REQ_PER_MIN) {
+    res.setHeader("Retry-After", "60");
     res.status(429).json({
       error: "Too many AI requests in one minute. Please wait briefly and try again.",
       code: "GEMINI_QUOTA_EXCEEDED",
@@ -327,7 +369,7 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
       serviceHistory,
     } = req.body || {};
 
-    if (!product || !reportedProblem) {
+    if (!product || typeof product !== "object" || typeof reportedProblem !== "string" || !reportedProblem.trim()) {
       res.status(400).json({
         error: "Product details and reportedProblem are required.",
         code: "INVALID_DOCUMENT",
@@ -336,18 +378,31 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
       return;
     }
 
+    if (reportedProblem.length > 4000) {
+      res.status(400).json({
+        error: "Problem description exceeds the 4,000-character limit. Summarize the core hardware defect.",
+        code: "INVALID_DOCUMENT",
+        requestId,
+      });
+      return;
+    }
+
+    const normalizedSymptoms = Array.isArray(symptoms)
+      ? symptoms.slice(0, 20).map((s) => String(s || "").slice(0, 200))
+      : [reportedProblem.slice(0, 200)];
+
     const analysis = await runClaimCopilot({
       product,
       warranty,
-      reportedProblem,
-      problemDate: problemDate || new Date().toISOString().split("T")[0],
-      symptoms: Array.isArray(symptoms) ? symptoms : [reportedProblem],
-      previousRepairs,
-      physicalDamage,
-      supportingDocuments,
-      supportingDocumentRecords,
-      conversationHistory,
-      serviceHistory,
+      reportedProblem: reportedProblem.slice(0, 4000),
+      problemDate: typeof problemDate === "string" && problemDate ? problemDate.slice(0, 32) : new Date().toISOString().split("T")[0],
+      symptoms: normalizedSymptoms,
+      previousRepairs: typeof previousRepairs === "string" ? previousRepairs.slice(0, 1500) : undefined,
+      physicalDamage: typeof physicalDamage === "string" ? physicalDamage.slice(0, 300) : undefined,
+      supportingDocuments: Array.isArray(supportingDocuments) ? supportingDocuments.slice(0, 20).map((s) => String(s).slice(0, 255)) : undefined,
+      supportingDocumentRecords: Array.isArray(supportingDocumentRecords) ? supportingDocumentRecords.slice(0, 20) : undefined,
+      conversationHistory: Array.isArray(conversationHistory) ? conversationHistory.slice(0, 25) : undefined,
+      serviceHistory: Array.isArray(serviceHistory) ? serviceHistory.slice(0, 40) : undefined,
     });
 
     res.json({
@@ -388,7 +443,7 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
   try {
     const { message, context } = req.body || {};
 
-    if (!message || !context || !context.product) {
+    if (typeof message !== "string" || !message.trim() || !context || !context.product) {
       res.status(400).json({
         error: "Message and context with product are required.",
         code: "INVALID_DOCUMENT",
@@ -397,7 +452,20 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
       return;
     }
 
-    const reply = await chatWithCopilot(message, context);
+    if (message.length > 2000) {
+      res.status(400).json({
+        error: "Chat message exceeds the 2,000-character limit.",
+        code: "INVALID_DOCUMENT",
+        requestId,
+      });
+      return;
+    }
+
+    const safeContext = {
+      ...context,
+      history: Array.isArray(context.history) ? context.history.slice(-20) : [],
+    };
+    const reply = await chatWithCopilot(message.trim(), safeContext);
 
     res.json({
       success: true,

@@ -18,6 +18,7 @@ import { ClaimHistoryView } from "./views/ClaimHistoryView.tsx";
 import { ServiceHistoryView } from "./views/ServiceHistoryView.tsx";
 import { NotificationsView } from "./views/NotificationsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
+import { PrivacyDocsView } from "./views/PrivacyDocsView.tsx";
 import { AuthModal } from "./views/AuthModal.tsx";
 import {
   getUserProfile,
@@ -114,7 +115,7 @@ function AppContent() {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 font-sans">
+    <div className="flex h-screen w-screen overflow-hidden bg-[#F7F7F5] text-[#0B132B] font-sans">
       {/* Desktop Sidebar */}
       <Sidebar
         currentView={currentView}
@@ -126,21 +127,19 @@ function AppContent() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* DEMO MODE PRESENTATION BANNER (Requirement 7) */}
+        {/* Demo Mode Presentation Banner */}
         {isDemoMode && (
-          <div className="bg-amber-500 text-amber-950 px-4 py-2 text-xs font-semibold flex items-center justify-between shrink-0 shadow-xs z-30">
-            <div className="flex items-center gap-2">
-              <span className="text-base">🎭</span>
-              <span>
-                <strong>Demo Presentation Mode Active:</strong> Showing illustrative sample records only. Sample warranty terms are not verified manufacturer policies and are not real customer data.
-              </span>
+          <div className="bg-amber-100 border-b border-amber-300 text-amber-950 px-4 py-2 text-xs font-medium flex items-center justify-between gap-3 shrink-0 z-30">
+            <div>
+              <strong>Demo Mode Active:</strong> Illustrative sample records only. Sample warranty terms are not verified manufacturer policies and are isolated from private accounts.
             </div>
             <button
+              type="button"
               onClick={() => handleToggleDemoMode(false)}
-              className="px-3 py-1 bg-amber-950 text-amber-100 hover:bg-black rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+              className="px-3 py-1 bg-[#0B132B] text-white hover:bg-slate-800 rounded-md text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
             >
               <PowerOff className="w-3.5 h-3.5" />
-              <span>Exit Demo Mode</span>
+              <span>Exit Demo</span>
             </button>
           </div>
         )}
@@ -269,6 +268,10 @@ function AppContent() {
           {currentView === "settings" && (
             <SettingsView user={user} onNavigate={setCurrentView} />
           )}
+
+          {currentView === "legal" && (
+            <PrivacyDocsView onNavigate={setCurrentView} />
+          )}
         </main>
       </div>
 
@@ -278,6 +281,7 @@ function AppContent() {
         onClose={() => setIsAuthOpen(false)}
         currentUser={user}
         onUserUpdated={(updated) => setUser(updated)}
+        onNavigate={setCurrentView}
       />
     </div>
   );

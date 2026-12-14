@@ -14,12 +14,18 @@ dotenv.config({ path: [".env.local", ".env"] });
 /** Creates the production Express app with API routing mounted before static/SPA fallback. */
 export function createServerApp(options?: { distPath?: string }): Express {
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
 
-  // Allow camera access on self and delegated allow="camera" frames while hardening MIME sniffing
-  app.use((_req, res, next) => {
+  // Security headers compatible with Google Sign-In popups and camera capture
+  app.use((req, res, next) => {
     res.setHeader("Permissions-Policy", "camera=(self)");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     next();
   });
 
