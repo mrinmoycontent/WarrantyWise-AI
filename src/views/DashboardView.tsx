@@ -7,6 +7,7 @@ import React from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Bell,
   FileScan,
   Plus,
   ChevronRight,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge.tsx";
 import { formatCurrencyAmount } from "../utils/currencies.ts";
+import { calculateDaysUntilExpiry } from "../utils/warrantyExpiryAlerts.ts";
 import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
 import type { NavView } from "../components/Sidebar.tsx";
 import type {
@@ -37,6 +39,7 @@ interface DashboardViewProps {
   user: UserProfile;
   onNavigate: (view: NavView) => void;
   onSelectProduct: (product: ProductItem) => void;
+  onInspectProduct?: (productId: string, tab?: "specs" | "warranty") => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -44,9 +47,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   warranties,
   documents = [],
   claims,
+  notifications = [],
   user,
   onNavigate,
   onSelectProduct,
+  onInspectProduct,
 }) => {
   const activeWarranties = products.filter((p) => p.status === "active").length;
   const expiringSoon = products.filter((p) => p.status === "expiring_soon").length;
@@ -55,6 +60,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     (c) => c.status !== "approved" && c.status !== "rejected" && c.status !== "resolved"
   ).length;
   const urgentProducts = products.filter((p) => p.status === "expiring_soon");
+  const expiryNotifications = notifications.filter(
+    (n) => n.type === "warranty_expiry" && n.productId && products.some((p) => p.id === n.productId)
+  );
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
@@ -378,6 +386,99 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               Open Claim Copilot
             </button>
+          </div>
+
+          {/* Upcoming & Expired Warranty Alerts Panel */}
+          <div className="bg-white rounded-xl border border-[#D8D5CE] p-5 space-y-3.5">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E4E2DD]">
+              <h3 className="text-sm font-bold text-[#0B132B] flex items-center gap-1.5">
+                <Bell className="w-4 h-4 text-[#0F766E]" />
+                <span>Warranty Expiry Alerts</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => onNavigate("notifications")}
+                className="text-xs font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+              >
+                All Alerts ({expiryNotifications.length})
+              </button>
+            </div>
+
+            {expiryNotifications.length === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-500">
+                No upcoming (30 / 15 / 7 day) or expired warranty alerts right now.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {expiryNotifications.slice(0, 4).map((alert) => {
+                  const targetProd = products.find((p) => p.id === alert.productId);
+                  const targetWarr = targetProd
+                    ? warranties.find(
+                        (w) => (targetProd.warrantyId && w.id === targetProd.warrantyId) || w.productId === targetProd.id
+                      )
+                    : undefined;
+                  const daysLeft = targetWarr?.endDate
+                    ? calculateDaysUntilExpiry(targetWarr.endDate)
+                    : null;
+                  const isExpired = daysLeft !== null && daysLeft < 0;
+
+                  return (
+                    <div
+                      key={alert.id}
+                      className={`p-3 rounded-lg border text-xs space-y-2 ${
+                        isExpired
+                          ? "bg-rose-50/50 border-rose-200"
+                          : daysLeft !== null && daysLeft <= 7
+                          ? "bg-amber-50/70 border-amber-300"
+                          : "bg-[#FAF9F6] border-[#E4E2DD]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-semibold text-[#0B132B] leading-snug">
+                          {alert.title}
+                        </div>
+                        {!alert.read && (
+                          <span className="shrink-0 w-2 h-2 rounded-full bg-[#1D4ED8] mt-1" title="Unread alert" />
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-600 leading-relaxed line-clamp-2">
+                        {alert.message}
+                      </div>
+                      {targetProd && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onInspectProduct) {
+                                onInspectProduct(targetProd.id, "specs");
+                              } else {
+                                onNavigate("products");
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded bg-white border border-[#D8D5CE] hover:bg-slate-50 text-[11px] font-semibold text-[#0B132B] cursor-pointer"
+                          >
+                            View Product
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onInspectProduct) {
+                                onInspectProduct(targetProd.id, "warranty");
+                              } else {
+                                onNavigate("warranty-intelligence");
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded bg-white border border-[#D8D5CE] hover:bg-slate-50 text-[11px] font-semibold text-[#1D4ED8] cursor-pointer"
+                          >
+                            View Warranty
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </aside>
       </div>

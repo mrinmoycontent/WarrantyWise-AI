@@ -18,6 +18,14 @@ import {
   requestBestCameraStream,
   stopMediaStreamTracks,
 } from "../utils/cameraSupport.ts";
+import { PDFDocument } from "pdf-lib";
+import { buildClaimReportData, generateClaimReportPdf } from "../utils/claimReportPdf.ts";
+import {
+  parseLocalDateYmd,
+  calculateDaysUntilExpiry,
+  resolveExpiryMilestone,
+  reconcileWarrantyExpiryNotifications,
+} from "../utils/warrantyExpiryAlerts.ts";
 
 if (typeof globalThis.localStorage === "undefined") {
   const store = new Map<string, string>();
@@ -1728,6 +1736,7 @@ describe("Security, Privacy, PII Minimisation & Document/Session Isolation", () 
       assert.equal(res.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
       assert.equal(res.headers.get("x-content-type-options"), "nosniff");
       assert.equal(res.headers.get("permissions-policy"), "camera=(self)");
+      assert.equal(res.headers.get("content-security-policy"), "base-uri 'self'; object-src 'none';");
     } finally {
       server.close();
       fs.rmSync(tempDist, { recursive: true, force: true });
@@ -1778,6 +1787,254 @@ describe("Security, Privacy, PII Minimisation & Document/Session Isolation", () 
       server.close();
       fs.rmSync(tempDist, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Claim Report PDF Export & User Isolation", () => {
+  test("Builds honest Claim Report payload and prevents foreign-user record exposure", () => {
+    const report = buildClaimReportData({
+      ownerUserId: "uid_alice",
+      product: {
+        id: "p_a",
+        userId: "uid_alice",
+        name: "Galaxy S24",
+        brand: "Samsung",
+        model: "SM-S921B",
+        serialNumber: "SN-ALICE-01",
+        category: "Smartphones",
+        purchaseDate: "2026-10-15",
+        retailer: "Samsung Store",
+        purchasePrice: 65000,
+        currency: "INR",
+        invoiceNumber: "INV-ALICE-01",
+        status: "active",
+        documentIds: ["d_own", "d_foreign"],
+        createdAt: "2026-10-15T10:00:00Z",
+        updatedAt: "2026-10-15T10:00:00Z",
+      },
+      warranty: undefined,
+      documents: [
+        {
+          id: "d_own",
+          userId: "uid_alice",
+          productId: "p_a",
+          fileName: "Samsung_Invoice.pdf",
+          fileSize: 120000,
+          mimeType: "application/pdf",
+          fileDataUrl: "",
+          documentType: "invoice",
+          uploadedAt: "2026-10-15T10:05:00Z",
+          verifiedByUser: true,
+        },
+        {
+          id: "d_foreign",
+          userId: "uid_bob",
+          productId: "p_a",
+          fileName: "Bob_Private_Receipt.pdf",
+          fileSize: 90000,
+          mimeType: "application/pdf",
+          fileDataUrl: "",
+          documentType: "invoice",
+          uploadedAt: "2026-10-16T10:05:00Z",
+          verifiedByUser: true,
+        },
+      ],
+      claim: {
+        id: "clm_1",
+        productId: "p_a",
+        userId: "uid_alice",
+        title: "Battery drain defect",
+        reportedProblem: "Severe overnight battery drain",
+        problemDate: "2026-12-01",
+        symptoms: ["Battery draining"],
+        status: "submitted",
+        userApproved: true,
+        createdAt: "2026-12-02T09:00:00Z",
+        updatedAt: "2026-12-02T09:00:00Z",
+      },
+      draftOverride: {
+        subject: "Warranty Service Request",
+        recipient_type: "Samsung Support",
+        body: "Please review my Galaxy S24 battery defect under ₹65,000 purchase.",
+        requested_resolution: "Inspection and repair",
+      },
+      generatedAt: new Date("2026-12-17T08:00:00Z"),
+    });
+
+    assert.equal(report.productNameAndBrand, "Samsung Galaxy S24");
+    assert.equal(report.warrantyProvider, "Not specified");
+    assert.equal(report.supportingDocuments.length, 1);
+    assert.equal(report.supportingDocuments[0].fileName, "Samsung_Invoice.pdf");
+    assert.ok(report.coverageSummary.some((s) => /No linked warranty record/i.test(s)));
+  });
+
+  test("Generates multi-page valid A4 PDF cleanly with INR currency sanitization", async () => {
+    const longLetter = Array.from({ length: 48 }, (_, idx) =>
+      `Paragraph ${idx + 1}: Customer requests formal warranty inspection for device priced at ₹65,000 under invoice INV-2026.`
+    ).join("\n\n");
+
+    const report = buildClaimReportData({
+      ownerUserId: "uid_alice",
+      product: {
+        id: "p_pdf",
+        userId: "uid_alice",
+        name: "MacBook Pro 14",
+        brand: "Apple",
+        model: "A2992",
+        serialNumber: "C02XYZ999",
+        category: "Laptops",
+        purchaseDate: "2026-01-15",
+        retailer: "Apple Authorized",
+        purchasePrice: 169900,
+        currency: "INR",
+        invoiceNumber: "INV-MAC-01",
+        status: "active",
+        documentIds: [],
+        createdAt: "2026-01-15T00:00:00Z",
+        updatedAt: "2026-01-15T00:00:00Z",
+      },
+      warranty: {
+        id: "w_pdf",
+        productId: "p_pdf",
+        userId: "uid_alice",
+        provider: "Apple India",
+        warrantyType: "manufacturer",
+        durationMonths: 12,
+        startDate: "2026-01-15",
+        endDate: "2027-01-14",
+        partsCoverage: "Hardware components",
+        labourCoverage: "Authorized service labour",
+        exclusions: ["Liquid submersion"],
+        conditions: [],
+        claimProcedure: "Contact authorized centre",
+        requiredDocuments: ["Original Tax Invoice"],
+        serviceContacts: { portalUrl: "support.apple.com" },
+        hasPolicyDocument: true,
+        verificationStatus: "verified_policy",
+        createdAt: "2026-01-15T00:00:00Z",
+        updatedAt: "2026-01-15T00:00:00Z",
+      },
+      draftOverride: {
+        subject: "Warranty Claim — Apple MacBook Pro 14",
+        recipient_type: "Apple Authorized Service",
+        body: longLetter,
+        requested_resolution: "Repair or replacement",
+      },
+    });
+
+    const bytes = await generateClaimReportPdf(report);
+    const header = Buffer.from(bytes.slice(0, 5)).toString("ascii");
+    assert.equal(header, "%PDF-");
+    const parsed = await PDFDocument.load(bytes);
+    assert.ok(parsed.getPageCount() >= 2, `Expected multi-page pagination, got ${parsed.getPageCount()} pages`);
+  });
+});
+
+describe("Deterministic Warranty Expiry Alerts (30d/15d/7d/On-Expiry/Expired)", () => {
+  test("Parses valid calendar dates and rejects invalid leap/month-end dates", () => {
+    assert.ok(parseLocalDateYmd("2028-02-29") !== null, "Leap day 2028-02-29 is valid");
+    assert.equal(parseLocalDateYmd("2025-02-29"), null, "Non-leap Feb 29 rejected");
+    assert.equal(parseLocalDateYmd("2026-04-31"), null, "April 31 rejected");
+    assert.equal(parseLocalDateYmd(""), null);
+    assert.equal(parseLocalDateYmd("not-a-date"), null);
+  });
+
+  test("Handles 30d, 15d, 7d, On-Expiry, Expired, month-end, year-end, leap-year and local time boundaries", () => {
+    // Year-end crossing: Ref Dec 17 23:45 local -> Expiry Jan 1 (15 days)
+    const lateNightDec17 = new Date(2026, 11, 17, 23, 45, 0);
+    assert.equal(calculateDaysUntilExpiry("2027-01-01", lateNightDec17), 15);
+    assert.equal(resolveExpiryMilestone(15), "15d");
+
+    // 30-day milestone across Jan->Feb leap boundary (2028 is leap year: Jan has 31 days)
+    const jan30Leap = new Date(2028, 0, 30, 8, 0, 0);
+    assert.equal(calculateDaysUntilExpiry("2028-02-29", jan30Leap), 30);
+    assert.equal(resolveExpiryMilestone(30), "30d");
+
+    // 7-day milestone & On-expiry & Already-expired
+    const dec24 = new Date(2026, 11, 24, 9, 0, 0);
+    assert.equal(resolveExpiryMilestone(calculateDaysUntilExpiry("2026-12-31", dec24)), "7d");
+    assert.equal(resolveExpiryMilestone(calculateDaysUntilExpiry("2026-12-24", dec24)), "0d");
+    assert.equal(resolveExpiryMilestone(calculateDaysUntilExpiry("2026-12-23", dec24)), "expired");
+    assert.equal(resolveExpiryMilestone(calculateDaysUntilExpiry("2027-01-25", dec24)), null);
+  });
+
+  test("Deduplicates repeated checks, preserves read state, and cleans stale alerts when endDate changes", async () => {
+    const prod: import("../types/warranty.ts").ProductItem = {
+      id: "prod_exp_1",
+      userId: "usr_a",
+      warrantyId: "warr_exp_1",
+      name: "OLED TV",
+      brand: "LG",
+      model: "C4",
+      serialNumber: "LG-C4-1",
+      category: "Appliances",
+      purchaseDate: "2026-01-01",
+      retailer: "Store",
+      purchasePrice: 90000,
+      currency: "INR",
+      invoiceNumber: "INV-LG-01",
+      status: "expiring_soon",
+      documentIds: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const warr: import("../types/warranty.ts").WarrantyRecord = {
+      id: "warr_exp_1",
+      productId: "prod_exp_1",
+      userId: "usr_a",
+      provider: "LG Electronics",
+      warrantyType: "manufacturer",
+      durationMonths: 12,
+      startDate: "2026-01-01",
+      endDate: "2026-12-31",
+      partsCoverage: "",
+      labourCoverage: "",
+      exclusions: [],
+      conditions: [],
+      claimProcedure: "",
+      requiredDocuments: [],
+      serviceContacts: {},
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const refDec24 = new Date(2026, 11, 24, 12, 0, 0);
+
+    // 1. First pass creates exactly 1 7d alert
+    const first = reconcileWarrantyExpiryNotifications({
+      userId: "usr_a",
+      products: [prod],
+      warranties: [warr],
+      existingNotifications: [],
+      referenceDate: refDec24,
+    });
+    assert.equal(first.upserts.length, 1);
+    assert.equal(first.upserts[0].id, "exp_alert_prod_exp_1_2026-12-31_7d");
+
+    // 2. Repeated check after user marks it read produces ZERO duplicates & preserves read: true
+    const markedRead = first.nextNotifications.map((n) => ({ ...n, read: true }));
+    const second = reconcileWarrantyExpiryNotifications({
+      userId: "usr_a",
+      products: [prod],
+      warranties: [warr],
+      existingNotifications: markedRead,
+      referenceDate: new Date(2026, 11, 25, 12, 0, 0),
+    });
+    assert.equal(second.upserts.length, 0);
+    assert.equal(second.deletedIds.length, 0);
+    assert.equal(second.nextNotifications[0].read, true);
+
+    // 3. Updating warranty endDate to 2027-06-30 deletes the stale 2026-12-31 alert
+    const updatedWarr = { ...warr, endDate: "2027-06-30" };
+    const third = reconcileWarrantyExpiryNotifications({
+      userId: "usr_a",
+      products: [prod],
+      warranties: [updatedWarr],
+      existingNotifications: markedRead,
+      referenceDate: refDec24,
+    });
+    assert.deepEqual(third.deletedIds, ["exp_alert_prod_exp_1_2026-12-31_7d"]);
+    assert.equal(third.upserts.length, 0);
+    assert.equal(third.nextNotifications.length, 0);
   });
 });
 

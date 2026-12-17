@@ -7,9 +7,10 @@
 
 ## 1. Applicable Indian Framework & Phased Commencement (Verified as of Dec 2026)
 
-1. **Digital Personal Data Protection Act, 2023 (DPDP Act) & DPDP Rules, 2025 (`G.S.R. 846(E)`, notified Nov 13, 2025):**
+1. **Digital Personal Data Protection Act, 2023, DPDP Rules, 2025 (`G.S.R. 846(E)`, notified Nov 13, 2025; Corrigendum `G.S.R. 892(E)`, Dec 11, 2025) & DPDP (Removal of Difficulties) Order, 2026 (`S.O. 5458(E)`, Oct 5, 2026):**
    - **Phase 1 (Effective Nov 13, 2025):** Rules 1, 2, 17–21 (definitions and Data Protection Board of India establishment).
    - **Phase 2 (Effective Nov 13, 2026):** Rule 4 and Consent Manager registration provisions (`Sec. 6(9)`, `Sec. 27(1)(d)`).
+   - **2025 Corrigendum & 2026 Order:** Clarified statutory wording in the 2025 Rules (`G.S.R. 892(E)`) and Sec. 9(1) guardian consent / Sec. 10(2)(c)(ii) periodic data audits (`S.O. 5458(E)`) without altering compliance commencement dates.
    - **Phase 3 (Effective May 13, 2027):** Rules 3, 5–16, 22, 23 and substantive Data Fiduciary duties (mandatory itemized notices, consent mechanisms, reasonable security safeguards, breach intimation, children's data verification, cross-border restrictions, access/correction/erasure rights, grievance redressal, and Board penalties).
 2. **Information Technology Act, 2000 (Sec. 43A) & SPDI Rules, 2011:**
    - Govern sensitive personal data and reasonable security practices during the interim transition period prior to Phase 3 DPDP commencement (May 13, 2027), where applicable.

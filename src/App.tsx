@@ -59,6 +59,11 @@ function AppContent() {
   const [services, setServices] = useState<ServiceRecord[]>(getServiceHistory());
   const [notifications, setNotifications] = useState<NotificationRecord[]>(getNotifications());
   const [selectedProductIdForClaim, setSelectedProductIdForClaim] = useState<string | undefined>();
+  const [focusedProductRequest, setFocusedProductRequest] = useState<{
+    productId: string;
+    tab?: "specs" | "warranty";
+    nonce: number;
+  } | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [geminiReady, setGeminiReady] = useState(true);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(isDemoModeActive());
@@ -100,6 +105,11 @@ function AppContent() {
 
   const handleSelectProduct = (prod: ProductItem) => {
     setSelectedProductIdForClaim(prod.id);
+  };
+
+  const handleInspectProduct = (productId: string, tab: "specs" | "warranty" = "specs") => {
+    setFocusedProductRequest({ productId, tab, nonce: Date.now() });
+    setCurrentView("products");
   };
 
   const handleProductCreated = (prod: ProductItem) => {
@@ -181,6 +191,7 @@ function AppContent() {
               user={user}
               onNavigate={setCurrentView}
               onSelectProduct={handleSelectProduct}
+              onInspectProduct={handleInspectProduct}
             />
           )}
 
@@ -191,6 +202,7 @@ function AppContent() {
               documents={documents}
               claims={claims}
               services={services}
+              focusedProductRequest={focusedProductRequest}
               onNavigate={setCurrentView}
               onSelectProductForClaim={handleSelectProduct}
             />
@@ -262,6 +274,7 @@ function AppContent() {
               notifications={notifications}
               products={products}
               onNavigate={setCurrentView}
+              onInspectProduct={handleInspectProduct}
             />
           )}
 

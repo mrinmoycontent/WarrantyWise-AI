@@ -68,6 +68,11 @@ interface ProductsViewProps {
   documents: UploadedDocument[];
   claims?: ClaimRecord[];
   services?: ServiceRecord[];
+  focusedProductRequest?: {
+    productId: string;
+    tab?: "specs" | "warranty";
+    nonce: number;
+  } | null;
   onNavigate: (view: NavView) => void;
   onSelectProductForClaim: (product: ProductItem) => void;
 }
@@ -78,6 +83,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   documents,
   claims = [],
   services = [],
+  focusedProductRequest,
   onNavigate,
   onSelectProductForClaim,
 }) => {
@@ -94,6 +100,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [activeDetailTab, setActiveDetailTab] = useState<
     "specs" | "warranty" | "documents" | "claims" | "service"
   >("specs");
+
+  React.useEffect(() => {
+    if (!focusedProductRequest?.productId) return;
+    const match = products.find((p) => p.id === focusedProductRequest.productId);
+    if (match) {
+      setSelectedProductId(match.id);
+      setActiveDetailTab(focusedProductRequest.tab || "specs");
+      setEditSuccessBanner(null);
+    }
+  }, [focusedProductRequest?.nonce, focusedProductRequest?.productId, focusedProductRequest?.tab, products]);
 
   // Edit Product Modal State
   const [editingProductId, setEditingProductId] = useState<string | null>(null);

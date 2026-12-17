@@ -72,7 +72,7 @@ export async function uploadDocumentToStorage(
   const validation = validateDocumentFile(file);
   if (!validation.valid) throw new Error(validation.error || "File validation failed.");
 
-  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "") || "document";
   const storagePath = `users/${userId}/documents/${docId}_${sanitizedName}`;
   const fileRef = ref(storage, storagePath);
   const safeMimeType = getSafeMimeType(file);

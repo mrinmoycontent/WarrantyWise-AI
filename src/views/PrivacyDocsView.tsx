@@ -224,8 +224,8 @@ export const PrivacyDocsView: React.FC<PrivacyDocsViewProps> = ({ onNavigate }) 
                 </thead>
                 <tbody className="divide-y divide-[#E4E2DD]">
                   <tr>
-                    <td className="p-3 font-semibold text-[#0B132B]">DPDP Act, 2023 &amp; DPDP Rules, 2025 (G.S.R. 846(E))</td>
-                    <td className="p-3">Phased commencement: Phase 1 (Nov 13, 2025) &amp; Phase 2 Consent Manager framework (Nov 13, 2026) in force; Phase 3 substantive Data Fiduciary duties effective May 13, 2027.</td>
+                    <td className="p-3 font-semibold text-[#0B132B]">DPDP Act, 2023, DPDP Rules, 2025 (G.S.R. 846(E) &amp; Corrigendum G.S.R. 892(E)) &amp; Removal of Difficulties Order, 2026 (S.O. 5458(E))</td>
+                    <td className="p-3">Phased commencement: Phase 1 (Nov 13, 2025) &amp; Phase 2 Consent Manager provisions (Nov 13, 2026) in force; 2026 Order (Oct 5, 2026) clarified Sec. 9(1) &amp; Sec. 10(2)(c)(ii) wording without shifting deadlines; Phase 3 substantive Data Fiduciary duties effective May 13, 2027.</td>
                     <td className="p-3">Opt-in AI consent (off by default), privacy &amp; AI disclosures, data minimisation, export, document deletion, and account erasure are implemented.</td>
                   </tr>
                   <tr>

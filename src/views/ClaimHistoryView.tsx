@@ -28,13 +28,16 @@ import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
 import { SeparatedCoverageView } from "../components/SeparatedCoverageView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
+import { ClaimReportPreviewModal } from "../components/ClaimReportPreviewModal.tsx";
 import {
   clearAllClaimsAsync,
   deleteClaimAsync,
   updateClaimStatusAsync,
+  getActiveUserId,
 } from "../services/storageService.ts";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
 import { normalizeSavedClaimRecord } from "../utils/claimSanitizer.ts";
+import { buildClaimReportData, type ClaimReportData } from "../utils/claimReportPdf.ts";
 import { isWarrantyPolicyVerified } from "../utils/warrantyExtraction.ts";
 import type {
   ClaimRecord,
@@ -75,6 +78,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
   const [isClearingClaims, setIsClearingClaims] = useState(false);
   const [confirmDeleteClaim, setConfirmDeleteClaim] = useState<ClaimRecord | null>(null);
   const [deletingClaimId, setDeletingClaimId] = useState<string | null>(null);
+  const [reportPreviewData, setReportPreviewData] = useState<ClaimReportData | null>(null);
 
   const getNormalizedRecord = (claim: ClaimRecord) => {
     return normalizeSavedClaimRecord(claim, { products, warranties, documents });
@@ -648,7 +652,7 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                     <div className="font-bold text-xs text-slate-900">
                       Formal Letter Content (Recipient: {normalizedSelected.claimDraft.recipient_type})
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-3 flex-wrap">
                       <button
                         type="button"
                         onClick={() => handleCopy(normalizedSelected.claimDraft.body)}
@@ -664,6 +668,26 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download .txt</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReportPreviewData(
+                            buildClaimReportData({
+                              ownerUserId: getActiveUserId(),
+                              claim: activeSelectedClaim,
+                              product: normalizedSelected.product,
+                              warranty: normalizedSelected.warranty,
+                              documents: normalizedSelected.linkedDocs,
+                              analysis: normalizedSelected.analysis,
+                              draftOverride: normalizedSelected.claimDraft,
+                            })
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-md bg-[#0B132B] hover:bg-[#162145] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Preview &amp; Export PDF</span>
                       </button>
                     </div>
                   </div>
@@ -753,7 +777,27 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
             )}
 
             {/* Modal Footer */}
-            <div className="flex justify-end pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() =>
+                  setReportPreviewData(
+                    buildClaimReportData({
+                      ownerUserId: getActiveUserId(),
+                      claim: activeSelectedClaim,
+                      product: normalizedSelected.product,
+                      warranty: normalizedSelected.warranty,
+                      documents: normalizedSelected.linkedDocs,
+                      analysis: normalizedSelected.analysis,
+                      draftOverride: normalizedSelected.claimDraft,
+                    })
+                  )
+                }
+                className="px-3.5 py-2 bg-[#0B132B] hover:bg-[#162145] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export Claim Report PDF</span>
+              </button>
               <button
                 type="button"
                 onClick={closeClaimModal}
@@ -765,6 +809,11 @@ export const ClaimHistoryView: React.FC<ClaimHistoryViewProps> = ({
           </div>
         </div>
       )}
+
+      <ClaimReportPreviewModal
+        report={reportPreviewData}
+        onClose={() => setReportPreviewData(null)}
+      />
 
       {/* Clear Claims Confirmation Modal */}
       {isClearConfirmOpen && (

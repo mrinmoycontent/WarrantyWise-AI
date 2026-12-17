@@ -91,7 +91,8 @@ Firebase Storage objects are stored under `users/{userId}/documents/{docId}_{san
 | **Document Upload Validation & Classification** | Working (unit & API validation tested) | Validates MIME + extension + file magic bytes; live Storage upload depends on deployed Firebase Storage bucket. |
 | **Desktop & Mobile Camera Capture** | Working locally / Needs live HTTPS device verification | Uses `getUserMedia` modal on desktop and `capture="environment"` on mobile; stops tracks cleanly on capture/cancel. |
 | **AI Extraction & Claim Copilot Logic / Sanitization** | Working (sanitization verified deterministically) | Requires live `GEMINI_API_KEY` and authenticated Firebase session for end-to-end Gemini calls. |
-| **Claims Vault & Alerts Actions** | Working (tested in Demo Mode + fail-honest real auth rejection) | Clear Claims, Mark All Read, View Letter & Reasoning, and Claim Status actions verified. |
+| **Claims Vault & Alerts Actions** | Working (tested in Demo Mode + fail-honest real auth rejection) | Clear Claims, Mark All Read, View Letter & Reasoning, Claim Report PDF Preview/Export, and Claim Status actions verified. |
+| **Deterministic Warranty Expiry Alerts** | Working (automated date/timezone/dedup tests passed) | Local calendar calculations trigger 30d, 15d, 7d, on-expiry, and expired reminders in-app per user without AI calls or duplicate notifications. |
 | **Email/Password Auth UI** | Implemented in frontend | Requires enabling Email/Password provider in Firebase Console Authentication settings for live accounts. |
 | **Email Alerts Delivery** | Preference flag only (Partial) | `emailNotifications` boolean preference is saved, but no transactional email worker/SMTP provider is bundled. Alerts render in-app. |
 | **Account & Document Deletion** | Implemented in client & storage services | Deletes Storage objects, Firestore subcollections, profile doc, and Firebase Auth user; requires live Firebase project verification. |

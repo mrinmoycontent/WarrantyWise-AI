@@ -44,6 +44,7 @@ import {
 import { onAuthStateChanged, deleteUser } from "firebase/auth";
 import { deleteDocumentFromStorage } from "./storageUploadService.ts";
 import { deriveWarrantyExpiryDate } from "../utils/warrantyExtraction.ts";
+import { reconcileWarrantyExpiryNotifications } from "../utils/warrantyExpiryAlerts.ts";
 
 const STORAGE_KEYS = {
   USER: "warrantywise_user_v2",
@@ -153,6 +154,9 @@ export function setDemoMode(active: boolean): void {
     if (active) {
       localStorage.setItem(STORAGE_KEYS.DEMO_MODE, "true");
       seedDemoDataIfEmpty();
+      void syncWarrantyExpiryAlertsAsync().catch((err) => {
+        console.warn("Demo expiry alert sync skipped:", err);
+      });
     } else {
       localStorage.setItem(STORAGE_KEYS.DEMO_MODE, "false");
     }
@@ -1330,10 +1334,29 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
     }
   });
 
+  let loadedProductsUid = "";
+  let loadedWarrantiesUid = "";
+  let loadedNotifsUid = "";
+  const maybeReconcileLoadedSnapshotAlerts = (uid: string) => {
+    if (
+      loadedProductsUid === uid &&
+      loadedWarrantiesUid === uid &&
+      loadedNotifsUid === uid &&
+      !isDemoModeActive()
+    ) {
+      void syncWarrantyExpiryAlertsAsync().catch((err) => {
+        console.warn("Expiry alert reconciliation deferred:", err);
+      });
+    }
+  };
+
   onAuthStateChanged(auth, (firebaseUser) => {
     // Unsubscribe any previous active listeners
     activeUnsubscribers.forEach((unsub) => unsub());
     activeUnsubscribers = [];
+    loadedProductsUid = "";
+    loadedWarrantiesUid = "";
+    loadedNotifsUid = "";
 
     if (!firebaseUser) {
       isSyncingProducts = false;
@@ -1365,7 +1388,9 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         localStorage.setItem(key, JSON.stringify(sorted));
         isSyncingProducts = false;
         productsSyncError = null;
+        loadedProductsUid = uid;
         notifyListeners();
+        maybeReconcileLoadedSnapshotAlerts(uid);
       },
       (error) => {
         isSyncingProducts = false;
@@ -1384,7 +1409,9 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         snapshot.forEach((d) => cloudWarranties.push(d.data() as WarrantyRecord));
         const key = `${STORAGE_KEYS.WARRANTIES_PREFIX}${uid}`;
         localStorage.setItem(key, JSON.stringify(sortNewestFirst(cloudWarranties)));
+        loadedWarrantiesUid = uid;
         notifyListeners();
+        maybeReconcileLoadedSnapshotAlerts(uid);
       },
       (error) => {
         logSnapshotError(OperationType.GET, error);
@@ -1453,7 +1480,9 @@ export function initializeFirestoreSync(_explicitUid?: string | null): void {
         snapshot.forEach((d) => cloudNotifs.push(d.data() as NotificationRecord));
         const key = `${STORAGE_KEYS.NOTIFICATIONS_PREFIX}${uid}`;
         localStorage.setItem(key, JSON.stringify(sortNotificationsNewestFirst(cloudNotifs)));
+        loadedNotifsUid = uid;
         notifyListeners();
+        maybeReconcileLoadedSnapshotAlerts(uid);
       },
       (error) => {
         logSnapshotError(OperationType.GET, error);
@@ -1501,10 +1530,59 @@ async function deleteSubcollectionDoc(collectionName: string, docId: string): Pr
   }
 }
 
+export async function syncWarrantyExpiryAlertsAsync(
+  referenceDate: Date = new Date()
+): Promise<{ upserts: number; deleted: number }> {
+  const demo = isDemoModeActive();
+  if (!demo && !auth.currentUser) {
+    return { upserts: 0, deleted: 0 };
+  }
+  const uid = demo ? "usr_demo_presentation" : auth.currentUser!.uid;
+  const products = getProducts();
+  const warranties = getWarranties();
+  const existingNotifications = getNotifications();
+
+  const { nextNotifications, upserts, deletedIds } =
+    reconcileWarrantyExpiryNotifications({
+      userId: uid,
+      products,
+      warranties,
+      existingNotifications,
+      referenceDate,
+    });
+
+  if (upserts.length === 0 && deletedIds.length === 0) {
+    return { upserts: 0, deleted: 0 };
+  }
+
+  if (!demo && auth.currentUser) {
+    await Promise.all([
+      ...deletedIds.map((id) => deleteSubcollectionDoc("notifications", id)),
+      ...upserts.map((notif) =>
+        persistSubcollectionDoc(
+          "notifications",
+          notif.id,
+          notif as unknown as Record<string, unknown>
+        )
+      ),
+    ]);
+  }
+
+  const key = demo
+    ? STORAGE_KEYS.DEMO_NOTIFICATIONS
+    : `${STORAGE_KEYS.NOTIFICATIONS_PREFIX}${uid}`;
+  localStorage.setItem(key, JSON.stringify(nextNotifications));
+  notifyListeners();
+  return { upserts: upserts.length, deleted: deletedIds.length };
+}
+
 export async function saveProductAsync(product: ProductItem): Promise<void> {
   const guaranteedProduct = normalizeProductForSave(product);
   await persistSubcollectionDoc("products", guaranteedProduct.id, guaranteedProduct as unknown as Record<string, unknown>);
   saveProductLocally(guaranteedProduct);
+  await syncWarrantyExpiryAlertsAsync().catch((err) => {
+    console.warn("Warranty alert sync after product save failed:", err);
+  });
   notifyListeners();
 }
 
@@ -1653,6 +1731,9 @@ export async function deleteProductAsync(
     warrantyIds: Array.from(warrantyIdSet),
     removeDocuments: options?.removeDocuments,
   });
+  await syncWarrantyExpiryAlertsAsync().catch((err) => {
+    console.warn("Warranty alert cleanup after product deletion failed:", err);
+  });
   notifyListeners();
 }
 
@@ -1661,6 +1742,9 @@ export async function saveWarrantyAsync(warranty: WarrantyRecord): Promise<void>
   await persistSubcollectionDoc("warranties", guaranteedWarranty.id, guaranteedWarranty as unknown as Record<string, unknown>);
   upsertLocalRecord(getKey(STORAGE_KEYS.WARRANTIES_PREFIX), getWarranties(), guaranteedWarranty);
   await cleanupDuplicateWarrantiesForProduct(guaranteedWarranty.productId, guaranteedWarranty.id);
+  await syncWarrantyExpiryAlertsAsync().catch((err) => {
+    console.warn("Warranty alert sync after warranty save failed:", err);
+  });
   notifyListeners();
 }
 

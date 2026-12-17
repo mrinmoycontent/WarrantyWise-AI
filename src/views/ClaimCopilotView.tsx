@@ -31,7 +31,9 @@ import { EvidenceChecklistView } from "../components/EvidenceChecklistView.tsx";
 import { SafeActionsView } from "../components/SafeActionsView.tsx";
 import { FinalAssessmentCard } from "../components/FinalAssessmentCard.tsx";
 import { PolicyCitationCard } from "../components/PolicyCitationCard.tsx";
+import { ClaimReportPreviewModal } from "../components/ClaimReportPreviewModal.tsx";
 import { evaluateClaimEvidenceConfidence } from "../utils/evidenceStatus.ts";
+import { buildClaimReportData, type ClaimReportData } from "../utils/claimReportPdf.ts";
 import { formatProductDisplayName } from "../utils/productFormat.ts";
 import {
   classifySupportingDocuments,
@@ -123,6 +125,7 @@ export const ClaimCopilotView: React.FC<ClaimCopilotViewProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveClaimError, setSaveClaimError] = useState<string | null>(null);
   const [isRefreshingProducts, setIsRefreshingProducts] = useState(false);
+  const [reportPreviewData, setReportPreviewData] = useState<ClaimReportData | null>(null);
 
   const resetAssessmentState = (clearInputs = false) => {
     setAnalysis(null);
@@ -918,6 +921,45 @@ Review and approve the editable letter before external use. Warranty decisions r
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    if (!activeProduct || !analysis) return;
+                    setReportPreviewData(
+                      buildClaimReportData({
+                        ownerUserId: user.id,
+                        product: activeProduct,
+                        warranty: activeWarranty,
+                        documents: activeDocumentsRaw,
+                        analysis,
+                        claim: {
+                          id: "Draft",
+                          productId: activeProduct.id,
+                          warrantyId: activeWarranty?.id,
+                          userId: user.id,
+                          title: claimTitle || editableDraft.subject,
+                          reportedProblem,
+                          problemDate,
+                          symptoms: selectedSymptoms,
+                          status: analysis.claim_status,
+                          userApproved: userApprovedDraft,
+                          createdAt: new Date().toISOString(),
+                          updatedAt: new Date().toISOString(),
+                        },
+                        draftOverride: {
+                          subject: editableDraft.subject,
+                          recipient_type: editableDraft.recipient,
+                          body: editableDraft.body,
+                          requested_resolution: editableDraft.resolution,
+                        },
+                      })
+                    );
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#0B132B] hover:bg-[#162145] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Export Claim Report PDF</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleSaveToVault}
                   disabled={isSavingClaim}
                   className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
@@ -1056,6 +1098,11 @@ Review and approve the editable letter before external use. Warranty decisions r
           </div>
         </div>
       )}
+
+      <ClaimReportPreviewModal
+        report={reportPreviewData}
+        onClose={() => setReportPreviewData(null)}
+      />
     </div>
   );
 };

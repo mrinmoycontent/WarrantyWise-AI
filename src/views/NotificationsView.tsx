@@ -29,12 +29,14 @@ interface NotificationsViewProps {
   notifications: NotificationRecord[];
   products: ProductItem[];
   onNavigate: (view: NavView) => void;
+  onInspectProduct?: (productId: string, tab?: "specs" | "warranty") => void;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
   products,
   onNavigate,
+  onInspectProduct,
 }) => {
   const [filter, setFilter] = useState<string>("all");
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
@@ -209,41 +211,84 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredNotifications.map((notif) => (
-            <div
-              key={notif.id}
-              onClick={() => void handleNotificationClick(notif)}
-              className={`p-4 rounded-xl border border-slate-200 bg-white hover:border-blue-300 transition-all cursor-pointer shadow-xs ${
-                !notif.read ? "bg-blue-50/20 font-medium" : ""
-              } ${getPriorityStyle(notif.priority)}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    {!notif.read && (
-                      <span className="w-2 h-2 rounded-full bg-blue-600"></span>
+          {filteredNotifications.map((notif) => {
+            const linkedProduct = notif.productId
+              ? products.find((p) => p.id === notif.productId)
+              : undefined;
+            const isExpiredAlert =
+              notif.type === "warranty_expiry" && /expired/i.test(notif.title);
+            const categoryBadge =
+              notif.type === "warranty_expiry"
+                ? isExpiredAlert
+                  ? { label: "Expired Warranty", cls: "bg-rose-100 text-rose-800 border-rose-200" }
+                  : { label: "Expiring Warranty", cls: "bg-amber-100 text-amber-900 border-amber-200" }
+                : { label: "Claim Activity", cls: "bg-blue-100 text-blue-800 border-blue-200" };
+
+            return (
+              <div
+                key={notif.id}
+                onClick={() => void handleNotificationClick(notif)}
+                className={`p-4 rounded-xl border border-[#D8D5CE] bg-white hover:border-[#1D4ED8]/60 transition-all cursor-pointer ${
+                  !notif.read ? "bg-blue-50/20 font-medium" : ""
+                } ${getPriorityStyle(notif.priority)}`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      {!notif.read && (
+                        <span className="w-2 h-2 rounded-full bg-[#1D4ED8]"></span>
+                      )}
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${categoryBadge.cls}`}>
+                        {categoryBadge.label}
+                      </span>
+                      <span className="text-xs font-bold text-[#0B132B]">
+                        {notif.title}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {new Date(notif.date).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {notif.message}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0 flex items-center gap-2 flex-wrap">
+                    {linkedProduct && onInspectProduct && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!notif.read) void markNotificationAsReadAsync(notif.id);
+                            onInspectProduct(linkedProduct.id, "specs");
+                          }}
+                          className="px-2.5 py-1 rounded border border-[#D8D5CE] bg-[#FAF9F6] hover:bg-white text-[11px] font-semibold text-[#0B132B] cursor-pointer"
+                        >
+                          View Product
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!notif.read) void markNotificationAsReadAsync(notif.id);
+                            onInspectProduct(linkedProduct.id, "warranty");
+                          }}
+                          className="px-2.5 py-1 rounded border border-[#D8D5CE] bg-white hover:bg-[#FAF9F6] text-[11px] font-semibold text-[#1D4ED8] cursor-pointer"
+                        >
+                          View Warranty
+                        </button>
+                      </>
                     )}
-                    <span className="text-xs font-bold text-slate-900">
-                      {notif.title}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {new Date(notif.date).toLocaleDateString()}
+                    <span className="text-xs text-[#1D4ED8] font-semibold flex items-center gap-0.5">
+                      <span>Open</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {notif.message}
-                  </p>
-                </div>
-
-                <div className="shrink-0 flex items-center gap-2">
-                  <span className="text-xs text-blue-600 font-semibold flex items-center gap-0.5">
-                    <span>Inspect</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </span>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
