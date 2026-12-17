@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import { terminate } from "firebase/firestore";
 import { db } from "../services/firebase.ts";
 import { createServerApp } from "../../server/app.ts";
+import { createApiRouter } from "../../server/apiRouter.ts";
 import {
   inspectCameraEnvironment,
   mapCameraErrorDetails,
@@ -2035,6 +2036,369 @@ describe("Deterministic Warranty Expiry Alerts (30d/15d/7d/On-Expiry/Expired)", 
     assert.deepEqual(third.deletedIds, ["exp_alert_prod_exp_1_2026-12-31_7d"]);
     assert.equal(third.upserts.length, 0);
     assert.equal(third.nextNotifications.length, 0);
+  });
+});
+
+describe("Server-Side AI Consent Enforcement & Firebase Rules Config", () => {
+  const PNG_1X1_BASE64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+  async function withConsentTestServer(options: {
+    firestoreMock: (url: string, init?: RequestInit) => Promise<Response>;
+    validToken?: boolean;
+  }) {
+    const tempDist = fs.mkdtempSync(path.join(os.tmpdir(), "ww-consent-"));
+    fs.writeFileSync(path.join(tempDist, "index.html"), "<!doctype html><html><body>OK</body></html>");
+
+    let handlerCalls = { extract: 0, copilot: 0, chat: 0 };
+    const verifiedStubAuth: import("express").RequestHandler = (_req, res, next) => {
+      if (options.validToken === false) {
+        res.status(401).json({ error: "Invalid token", code: "AUTH_ERROR" });
+        return;
+      }
+      res.locals.firebaseUid = "uid_consent_tester";
+      res.locals.firebaseIdToken = "verified-firebase-id-token";
+      next();
+    };
+
+    const customRouter = createApiRouter({
+      verifyFirebaseUserFn: verifiedStubAuth,
+      fetchFn: options.firestoreMock as typeof fetch,
+      extractDocumentFn: async () => {
+        handlerCalls.extract += 1;
+        return {
+          document_type: "invoice",
+          extraction_status: "success",
+          purchase: {
+            customer_name: null,
+            retailer_name: "Test Store",
+            invoice_number: "INV-1",
+            order_id: null,
+            purchase_date: "2026-10-01",
+            delivery_date: null,
+            price: 1000,
+            currency: "INR",
+          },
+          product: { name: "Widget", brand: "Acme", model: "W1", serial_number: "SN1", category: "Electronics", quantity: 1 },
+          warranty: {
+            provider: null,
+            type: null,
+            duration_months: null,
+            start_date: null,
+            end_date: null,
+            parts_coverage: null,
+            labour_coverage: null,
+            special_coverage: null,
+            exclusions: [],
+            conditions: [],
+            claim_procedure: null,
+            required_documents: [],
+            service_contacts: { phone: null, email: null, portal_url: null, address: null },
+          },
+          field_confidence: {},
+          evidence: [],
+          missing_information: [],
+          conflicts: [],
+          verification_required: [],
+        };
+      },
+      runClaimCopilotFn: async () => {
+        handlerCalls.copilot += 1;
+        return {
+          claim_status: "insufficient_information",
+          summary: "Stubbed for consent middleware test",
+          warranty_validity: "uncertain",
+          coverage_assessment: {
+            confirmed_coverage: [],
+            potential_coverage: [],
+            potential_exclusions: [],
+            unknown_information: [],
+          },
+          coverage_analysis: { covered_aspects: [], cited_clauses: [], reasoning: "" },
+          exclusion_analysis: { potential_exclusions: [], cited_exclusions: [], risk_rating: "low", reasoning: "" },
+          missing_information: [],
+          follow_up_questions: [],
+          risk_flags: [],
+          recommended_actions: [],
+          evidence_checklist: [],
+          claim_draft: {
+            subject: "Test",
+            recipient_type: "Test",
+            body: "Test body",
+            evidence_attachments_list: [],
+            requested_resolution: "Test",
+            legal_basis_summary: "Test",
+          },
+          requires_human_verification: true,
+          final_assessment: {
+            status: "insufficient_information",
+            overall_reasoning: "Test",
+            supporting_clauses: [],
+            evidence_gaps: [],
+            confidence_score: 0.5,
+            uncertainty_factors: [],
+            recommended_actions: [],
+            requires_human_verification: true,
+            human_verification_reasons: [],
+          },
+        };
+      },
+      chatWithCopilotFn: async () => {
+        handlerCalls.chat += 1;
+        return { reply: "Stubbed chat reply" };
+      },
+    });
+
+    const app = createServerApp({ distPath: tempDist, apiRouterOverride: customRouter });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    const cleanup = () => {
+      server.close();
+      fs.rmSync(tempDist, { recursive: true, force: true });
+    };
+
+    const port = (server.address() as AddressInfo).port;
+    return { baseUrl: `http://127.0.0.1:${port}`, handlerCalls, cleanup };
+  }
+
+  function aiBodies() {
+    return {
+      "/api/extract-document": {
+        documentBase64: `data:image/png;base64,${PNG_1X1_BASE64}`,
+        mimeType: "image/png",
+        fileName: "test.png",
+        consentAiProcessing: true, // Untrusted body field must never bypass Firestore
+      },
+      "/api/claim-copilot": {
+        product: { id: "p1", name: "Phone", brand: "Acme", model: "M1" },
+        reportedProblem: "No power",
+        symptoms: ["No power"],
+        consentAiProcessing: true,
+      },
+      "/api/chat-copilot": {
+        message: "What next?",
+        context: { product: { id: "p1", name: "Phone", brand: "Acme", model: "M1" }, history: [] },
+        consentAiProcessing: true,
+      },
+    } as Record<string, Record<string, unknown>>;
+  }
+
+  test("Consent true allows all three AI routes and hits expected named Firestore database REST URL", async () => {
+    const requestedUrls: string[] = [];
+    const seenAuthHeaders: string[] = [];
+    const { baseUrl, handlerCalls, cleanup } = await withConsentTestServer({
+      firestoreMock: async (url, init) => {
+        requestedUrls.push(url);
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        seenAuthHeaders.push(hdrs.Authorization || "");
+        return new Response(
+          JSON.stringify({ fields: { consentAiProcessing: { booleanValue: true } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+
+    try {
+      const payloads = aiBodies();
+      for (const route of ["/api/extract-document", "/api/claim-copilot", "/api/chat-copilot"]) {
+        const res = await fetch(`${baseUrl}${route}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payloads[route]),
+        });
+        assert.equal(res.status, 200, `Expected 200 on ${route}`);
+      }
+      assert.deepEqual(handlerCalls, { extract: 1, copilot: 1, chat: 1 });
+      assert.equal(requestedUrls.length, 3);
+      for (const u of requestedUrls) {
+        assert.ok(
+          u.includes("/projects/project-bee60241-86c9-44fa-aee/databases/ai-studio-warrantywiseai-df59ab7b-c19e-462a-b6dc-ff3150828e71/documents/users/uid_consent_tester"),
+          `Unexpected Firestore REST URL: ${u}`
+        );
+      }
+      for (const authHdr of seenAuthHeaders) {
+        assert.equal(authHdr, "Bearer verified-firebase-id-token");
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Consent false rejects all three AI routes with HTTP 403 even if body has consentAiProcessing: true", async () => {
+    const { baseUrl, handlerCalls, cleanup } = await withConsentTestServer({
+      firestoreMock: async () =>
+        new Response(
+          JSON.stringify({ fields: { consentAiProcessing: { booleanValue: false } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+
+    try {
+      const payloads = aiBodies();
+      for (const route of ["/api/extract-document", "/api/claim-copilot", "/api/chat-copilot"]) {
+        const res = await fetch(`${baseUrl}${route}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payloads[route]),
+        });
+        assert.equal(res.status, 403, `Expected 403 on ${route}`);
+        const json = (await res.json()) as { code: string };
+        assert.equal(json.code, "AI_CONSENT_REQUIRED");
+      }
+      assert.deepEqual(handlerCalls, { extract: 0, copilot: 0, chat: 0 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Missing consent field or missing profile fails closed with HTTP 403, and /api/health still returns 200", async () => {
+    let mode: "missing_field" | "missing_profile" = "missing_field";
+    const { baseUrl, handlerCalls, cleanup } = await withConsentTestServer({
+      firestoreMock: async () => {
+        if (mode === "missing_field") {
+          return new Response(
+            JSON.stringify({ fields: { id: { stringValue: "uid_consent_tester" } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(JSON.stringify({ error: { code: 404, status: "NOT_FOUND" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    try {
+      const payloads = aiBodies();
+      const r1 = await fetch(`${baseUrl}/api/claim-copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads["/api/claim-copilot"]),
+      });
+      assert.equal(r1.status, 403);
+
+      mode = "missing_profile";
+      const r2 = await fetch(`${baseUrl}/api/extract-document`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads["/api/extract-document"]),
+      });
+      assert.equal(r2.status, 403);
+
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(healthRes.status, 200);
+      assert.deepEqual(handlerCalls, { extract: 0, copilot: 0, chat: 0 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Firestore unavailable returns safe HTTP 503 and toggling consent off blocks immediately without caching", async () => {
+    let state: "on" | "off" | "down" = "down";
+    const { baseUrl, handlerCalls, cleanup } = await withConsentTestServer({
+      firestoreMock: async () => {
+        if (state === "down") {
+          throw new Error("Simulated Firestore network outage");
+        }
+        return new Response(
+          JSON.stringify({ fields: { consentAiProcessing: { booleanValue: state === "on" } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+
+    try {
+      const payloads = aiBodies();
+
+      // 1. Firestore outage -> 503
+      const downRes = await fetch(`${baseUrl}/api/chat-copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads["/api/chat-copilot"]),
+      });
+      assert.equal(downRes.status, 503);
+      assert.deepEqual(handlerCalls, { extract: 0, copilot: 0, chat: 0 });
+
+      // 2. Consent ON -> 200
+      state = "on";
+      const onRes = await fetch(`${baseUrl}/api/chat-copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads["/api/chat-copilot"]),
+      });
+      assert.equal(onRes.status, 200);
+      assert.equal(handlerCalls.chat, 1);
+
+      // 3. Turned OFF -> immediate 403 on next request (never cached)
+      state = "off";
+      const offRes = await fetch(`${baseUrl}/api/chat-copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads["/api/chat-copilot"]),
+      });
+      assert.equal(offRes.status, 403);
+      assert.equal(handlerCalls.chat, 1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Invalid token preserves HTTP 401 before consent check across default Express router", async () => {
+    const tempDist = fs.mkdtempSync(path.join(os.tmpdir(), "ww-invtok-"));
+    fs.writeFileSync(path.join(tempDist, "index.html"), "<!doctype html><html><body>OK</body></html>");
+    const app = createServerApp({ distPath: tempDist });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (const route of ["/api/extract-document", "/api/claim-copilot", "/api/chat-copilot"]) {
+        const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer invalid.jwt.token",
+          },
+          body: JSON.stringify({ consentAiProcessing: true }),
+        });
+        assert.equal(res.status, 401, `Expected 401 for invalid token on ${route}`);
+      }
+      const health = await fetch(`http://127.0.0.1:${port}/api/health`);
+      assert.equal(health.status, 200);
+    } finally {
+      server.close();
+      fs.rmSync(tempDist, { recursive: true, force: true });
+    }
+  });
+
+  test("firebase.json configures named Firestore database array and storage.rules accurately", () => {
+    const fbJsonPath = path.resolve(process.cwd(), "firebase.json");
+    const appletCfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    const fbConfig = JSON.parse(fs.readFileSync(fbJsonPath, "utf8")) as {
+      firestore?: Array<{ database: string; rules: string }>;
+      storage?: { rules: string };
+    };
+    const appletCfg = JSON.parse(fs.readFileSync(appletCfgPath, "utf8")) as {
+      projectId: string;
+      firestoreDatabaseId: string;
+    };
+
+    assert.equal(appletCfg.projectId, "project-bee60241-86c9-44fa-aee");
+    assert.equal(
+      appletCfg.firestoreDatabaseId,
+      "ai-studio-warrantywiseai-df59ab7b-c19e-462a-b6dc-ff3150828e71"
+    );
+    assert.ok(Array.isArray(fbConfig.firestore), "firestore must use CLI array syntax for named database");
+    assert.equal(fbConfig.firestore.length, 1);
+    assert.equal(fbConfig.firestore[0].database, appletCfg.firestoreDatabaseId);
+    assert.equal(fbConfig.firestore[0].rules, "firestore.rules");
+    assert.equal(fbConfig.storage?.rules, "storage.rules");
+
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), fbConfig.firestore[0].rules)));
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), fbConfig.storage.rules)));
   });
 });
 

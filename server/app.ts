@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express, { type Express } from "express";
+import express, { type Express, type Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
 import dotenv from "dotenv";
@@ -12,7 +12,7 @@ import { apiRouter } from "./apiRouter.ts";
 dotenv.config({ path: [".env.local", ".env"] });
 
 /** Creates the production Express app with API routing mounted before static/SPA fallback. */
-export function createServerApp(options?: { distPath?: string }): Express {
+export function createServerApp(options?: { distPath?: string; apiRouterOverride?: Router }): Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
@@ -37,7 +37,7 @@ export function createServerApp(options?: { distPath?: string }): Express {
       res.setHeader("Cache-Control", "no-store");
       next();
     },
-    apiRouter
+    options?.apiRouterOverride || apiRouter
   );
 
   // Explicit JSON 404 guarantee for any unmatched /api/* path

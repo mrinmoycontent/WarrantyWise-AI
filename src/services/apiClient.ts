@@ -22,6 +22,7 @@ export type ApiErrorCode =
   | "DOCUMENT_TOO_LARGE"
   | "EXTRACTION_RESPONSE_ERROR"
   | "API_ROUTING_ERROR"
+  | "AI_CONSENT_REQUIRED"
   | "AUTH_ERROR"
   | "SERVER_ERROR";
 
@@ -41,6 +42,7 @@ export class ApiClientError extends Error {
 
 function inferCodeFromStatus(status: number): ApiErrorCode {
   if (status === 401) return "AUTH_ERROR";
+  if (status === 403) return "AI_CONSENT_REQUIRED";
   if (status === 413) return "DOCUMENT_TOO_LARGE";
   if (status === 400 || status === 415) return "INVALID_DOCUMENT";
   if (status === 429) return "GEMINI_QUOTA_EXCEEDED";
@@ -207,6 +209,8 @@ export function formatExtractionError(err: unknown): string {
       case "API_ROUTING_ERROR":
         return `${err.message}${ref}`;
       case "AUTH_ERROR":
+        return `${err.message}${ref}`;
+      case "AI_CONSENT_REQUIRED":
         return `${err.message}${ref}`;
       case "SERVER_ERROR":
       default:

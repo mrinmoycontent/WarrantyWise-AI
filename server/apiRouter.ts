@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express, { Request, Response, NextFunction } from "express";
+import express, { Request, Response, NextFunction, type RequestHandler, type Router } from "express";
 import { createVerify, randomUUID } from "node:crypto";
 import firebaseConfig from "../firebase-applet-config.json" with { type: "json" };
 import {
@@ -20,9 +20,13 @@ import {
   isGeminiConfigured,
 } from "./geminiService.ts";
 
-export const apiRouter = express.Router();
-
-apiRouter.use(express.json({ limit: "25mb" }));
+export interface ApiRouterOptions {
+  verifyFirebaseUserFn?: RequestHandler;
+  fetchFn?: typeof fetch;
+  extractDocumentFn?: typeof extractDocumentWithGemini;
+  runClaimCopilotFn?: typeof runClaimCopilot;
+  chatWithCopilotFn?: typeof chatWithCopilot;
+}
 
 type FirebaseTokenPayload = {
   aud?: string;
@@ -112,6 +116,7 @@ async function requireFirebaseUser(req: Request, res: Response, next: NextFuncti
     }
 
     res.locals.firebaseUid = payload.sub;
+    res.locals.firebaseIdToken = token;
     next();
   } catch {
     res.status(401).json({
@@ -119,6 +124,124 @@ async function requireFirebaseUser(req: Request, res: Response, next: NextFuncti
       code: "AUTH_ERROR",
     });
   }
+}
+
+function resolveFirestoreDatabaseId(): string {
+  return (
+    process.env.FIRESTORE_DATABASE_ID ||
+    firebaseConfig.firestoreDatabaseId ||
+    "(default)"
+  ).trim();
+}
+
+export function createRequireAiProcessingConsent(
+  fetchFn: typeof fetch = globalThis.fetch
+): RequestHandler {
+  return async function requireAiProcessingConsent(
+    _req: Request,
+    res: Response,
+    next: NextFunction
+  ) {
+    const uid = typeof res.locals.firebaseUid === "string" ? res.locals.firebaseUid.trim() : "";
+    const idToken =
+      typeof res.locals.firebaseIdToken === "string" ? res.locals.firebaseIdToken.trim() : "";
+
+    if (!uid || !idToken) {
+      res.status(401).json({
+        error: "Your session could not be verified. Please sign in again.",
+        code: "AUTH_ERROR",
+      });
+      return;
+    }
+
+    const projectId = (process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId || "").trim();
+    const databaseId = resolveFirestoreDatabaseId();
+    const profileDocUrl =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+      `/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
+
+    let firestoreRes: globalThis.Response;
+    try {
+      firestoreRes = await fetchFn(profileDocUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      console.warn("[consent] Firestore consent lookup failed due to network or timeout error");
+      res.status(503).json({
+        error: "Unable to verify AI processing consent right now. Please try again shortly.",
+        code: "SERVER_ERROR",
+      });
+      return;
+    }
+
+    if (firestoreRes.status === 401) {
+      res.status(401).json({
+        error: "Your session has expired or could not be verified. Please sign in again.",
+        code: "AUTH_ERROR",
+      });
+      return;
+    }
+
+    if (firestoreRes.status === 403 || firestoreRes.status === 404) {
+      res.status(403).json({
+        error:
+          "AI processing consent is required. Enable AI document and claim processing in Settings & Privacy before continuing.",
+        code: "AI_CONSENT_REQUIRED",
+      });
+      return;
+    }
+
+    if (!firestoreRes.ok) {
+      console.warn("[consent] Firestore consent lookup returned unexpected status", {
+        status: firestoreRes.status,
+      });
+      res.status(503).json({
+        error: "Unable to verify AI processing consent right now. Please try again shortly.",
+        code: "SERVER_ERROR",
+      });
+      return;
+    }
+
+    let docJson: {
+      fields?: {
+        consentAiProcessing?: {
+          booleanValue?: unknown;
+        };
+      };
+    } | null = null;
+    try {
+      docJson = (await firestoreRes.json()) as {
+        fields?: {
+          consentAiProcessing?: {
+            booleanValue?: unknown;
+          };
+        };
+      };
+    } catch {
+      console.warn("[consent] Firestore consent response could not be parsed as JSON");
+      res.status(503).json({
+        error: "Unable to verify AI processing consent right now. Please try again shortly.",
+        code: "SERVER_ERROR",
+      });
+      return;
+    }
+
+    if (docJson?.fields?.consentAiProcessing?.booleanValue !== true) {
+      res.status(403).json({
+        error:
+          "AI processing consent is required. Enable AI document and claim processing in Settings & Privacy before continuing.",
+        code: "AI_CONSENT_REQUIRED",
+      });
+      return;
+    }
+
+    next();
+  };
 }
 
 const requestWindows = new Map<string, { startedAt: number; count: number }>();
@@ -158,8 +281,6 @@ function limitPublicApiRequests(req: Request, res: Response, next: NextFunction)
   existing.count += 1;
   next();
 }
-
-apiRouter.use(limitPublicApiRequests);
 
 function limitAuthenticatedRequests(_req: Request, res: Response, next: NextFunction) {
   const uid = String(res.locals.firebaseUid || "");
@@ -282,40 +403,51 @@ function validateAndNormalizeDocumentInput(
   return { pureBase64, mimeType: normalizedMime, byteLength: buffer.length };
 }
 
-// Health and capability status
-apiRouter.get("/health", (_req: Request, res: Response) => {
-  res.json({
-    status: "ok",
-    service: "WarrantyWise AI Engine",
-    geminiConfigured: isGeminiConfigured(),
-    model: getActiveGeminiModel(),
-    timestamp: new Date().toISOString(),
+export function createApiRouter(options?: ApiRouterOptions): Router {
+  const router = express.Router();
+  router.use(express.json({ limit: "25mb" }));
+  router.use(limitPublicApiRequests);
+
+  const authMiddleware = options?.verifyFirebaseUserFn || requireFirebaseUser;
+  const consentMiddleware = createRequireAiProcessingConsent(options?.fetchFn);
+  const handleExtractDocument = options?.extractDocumentFn || extractDocumentWithGemini;
+  const handleRunClaimCopilot = options?.runClaimCopilotFn || runClaimCopilot;
+  const handleChatWithCopilot = options?.chatWithCopilotFn || chatWithCopilot;
+
+  // Health and capability status
+  router.get("/health", (_req: Request, res: Response) => {
+    res.json({
+      status: "ok",
+      service: "WarrantyWise AI Engine",
+      geminiConfigured: isGeminiConfigured(),
+      model: getActiveGeminiModel(),
+      timestamp: new Date().toISOString(),
+    });
   });
-});
 
-// Personal documents and claim details require a verified Firebase session.
-apiRouter.use("/extract-document", requireFirebaseUser, limitAuthenticatedRequests);
-apiRouter.use("/claim-copilot", requireFirebaseUser, limitAuthenticatedRequests);
-apiRouter.use("/chat-copilot", requireFirebaseUser, limitAuthenticatedRequests);
+  // Order: Firebase authentication -> server-side consent verification -> authenticated rate limit
+  router.use("/extract-document", authMiddleware, consentMiddleware, limitAuthenticatedRequests);
+  router.use("/claim-copilot", authMiddleware, consentMiddleware, limitAuthenticatedRequests);
+  router.use("/chat-copilot", authMiddleware, consentMiddleware, limitAuthenticatedRequests);
 
-// Module 1: Multimodal Document Extraction Engine
-apiRouter.post("/extract-document", async (req: Request, res: Response) => {
-  const requestId = randomUUID().slice(0, 8);
-  let normalizedMime = "unknown";
-  let payloadBytes = 0;
+  // Module 1: Multimodal Document Extraction Engine
+  router.post("/extract-document", async (req: Request, res: Response) => {
+    const requestId = randomUUID().slice(0, 8);
+    let normalizedMime = "unknown";
+    let payloadBytes = 0;
 
-  try {
-    const { documentBase64, mimeType, fileName } = req.body || {};
-    const validated = validateAndNormalizeDocumentInput(documentBase64, mimeType, fileName);
-    normalizedMime = validated.mimeType;
-    payloadBytes = validated.byteLength;
+    try {
+      const { documentBase64, mimeType, fileName } = req.body || {};
+      const validated = validateAndNormalizeDocumentInput(documentBase64, mimeType, fileName);
+      normalizedMime = validated.mimeType;
+      payloadBytes = validated.byteLength;
 
-    const extractionResult = await extractDocumentWithGemini(
-      validated.pureBase64,
-      validated.mimeType,
-      typeof fileName === "string" ? fileName : undefined,
-      requestId
-    );
+      const extractionResult = await handleExtractDocument(
+        validated.pureBase64,
+        validated.mimeType,
+        typeof fileName === "string" ? fileName : undefined,
+        requestId
+      );
 
     res.json({
       success: true,
@@ -351,8 +483,8 @@ apiRouter.post("/extract-document", async (req: Request, res: Response) => {
   }
 });
 
-// Module 2: Autonomous Claim Copilot
-apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
+  // Module 2: Autonomous Claim Copilot
+  router.post("/claim-copilot", async (req: Request, res: Response) => {
   const requestId = randomUUID().slice(0, 8);
   try {
     const {
@@ -391,7 +523,7 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
       ? symptoms.slice(0, 20).map((s) => String(s || "").slice(0, 200))
       : [reportedProblem.slice(0, 200)];
 
-    const analysis = await runClaimCopilot({
+    const analysis = await handleRunClaimCopilot({
       product,
       warranty,
       reportedProblem: reportedProblem.slice(0, 4000),
@@ -437,8 +569,8 @@ apiRouter.post("/claim-copilot", async (req: Request, res: Response) => {
   }
 });
 
-// Chat continuation with Claim Copilot
-apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
+  // Chat continuation with Claim Copilot
+  router.post("/chat-copilot", async (req: Request, res: Response) => {
   const requestId = randomUUID().slice(0, 8);
   try {
     const { message, context } = req.body || {};
@@ -465,7 +597,7 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
       ...context,
       history: Array.isArray(context.history) ? context.history.slice(-20) : [],
     };
-    const reply = await chatWithCopilot(message.trim(), safeContext);
+    const reply = await handleChatWithCopilot(message.trim(), safeContext);
 
     res.json({
       success: true,
@@ -498,41 +630,46 @@ apiRouter.post("/chat-copilot", async (req: Request, res: Response) => {
   }
 });
 
-// Return structured JSON 404 for any unmatched /api/* route instead of HTML fallback
-apiRouter.use((req: Request, res: Response) => {
-  res.status(404).json({
-    error: `API endpoint not found: ${req.method} ${req.originalUrl || req.url}`,
-    code: "SERVER_ERROR",
-    requestId: randomUUID().slice(0, 8),
+  // Return structured JSON 404 for any unmatched /api/* route instead of HTML fallback
+  router.use((req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl || req.url}`,
+      code: "SERVER_ERROR",
+      requestId: randomUUID().slice(0, 8),
+    });
   });
-});
 
-// Ensure Express body-parser / JSON errors return structured JSON instead of HTML
-apiRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  const requestId = randomUUID().slice(0, 8);
-  const errObj = typeof err === "object" && err !== null ? (err as { type?: string; status?: number }) : {};
+  // Ensure Express body-parser / JSON errors return structured JSON instead of HTML
+  router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const requestId = randomUUID().slice(0, 8);
+    const errObj = typeof err === "object" && err !== null ? (err as { type?: string; status?: number }) : {};
 
-  if (errObj.type === "entity.too.large" || errObj.status === 413) {
-    res.status(413).json({
-      error: "The uploaded document exceeds the maximum upload size limit. Please compress it under 10 MB.",
-      code: "DOCUMENT_TOO_LARGE",
+    if (errObj.type === "entity.too.large" || errObj.status === 413) {
+      res.status(413).json({
+        error: "The uploaded document exceeds the maximum upload size limit. Please compress it under 10 MB.",
+        code: "DOCUMENT_TOO_LARGE",
+        requestId,
+      });
+      return;
+    }
+
+    if (errObj.type === "entity.parse.failed" || err instanceof SyntaxError) {
+      res.status(400).json({
+        error: "Invalid request payload. Please retry uploading the document.",
+        code: "INVALID_DOCUMENT",
+        requestId,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      error: "An unexpected server error occurred. Please retry.",
+      code: "SERVER_ERROR",
       requestId,
     });
-    return;
-  }
-
-  if (errObj.type === "entity.parse.failed" || err instanceof SyntaxError) {
-    res.status(400).json({
-      error: "Invalid request payload. Please retry uploading the document.",
-      code: "INVALID_DOCUMENT",
-      requestId,
-    });
-    return;
-  }
-
-  res.status(500).json({
-    error: "An unexpected server error occurred. Please retry.",
-    code: "SERVER_ERROR",
-    requestId,
   });
-});
+
+  return router;
+}
+
+export const apiRouter = createApiRouter();
